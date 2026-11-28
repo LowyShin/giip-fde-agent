@@ -14,6 +14,9 @@
 #      "오래된 고아 + 이슈 DONE" → 삭제 대상 / "오래된 고아 + 이슈 OPEN" → 수동확인 /
 #      "방금 고친 고아" → 보호 / "등록정보 소실 고아" → 수동확인 을 **실제로** 확인한다.
 #   C. 삭제 안전성 — DryRun 이면 픽스처가 그대로 있고, 보호/수동확인 항목은 Removed 에 들어가지 않는다.
+#   D. 삭제 판정 바인딩(giip 6603) — 호출부(cleanup-worktrees.ps1)는 공용 순수 판정을 **명시적으로**
+#      바인딩하고, 엔진은 주어진 바인딩을 그대로 쓴다(기본값 = 공용 판정). 호출부가 자기 사본을
+#      들고 가지 않는다는 것(rule 48)이 정적으로 확인된다.
 #
 # 실행:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/tests/test-orphan-scan-idle-guard.ps1
@@ -284,6 +287,40 @@ $r2 = $null
 Invoke-GissueOrphanCleanup -ScanRoot $scanRoot -Csn 0 -MinIdleMinutes 120 -DryRun -Log $logger -ResultRef ([ref]$r2)
 Assert-True ($r2.Aborted -eq $true) 'B-7 -Csn 없으면 삭제 경로를 열지 않음(중단)' "Aborted=$($r2.Aborted) Reason=$($r2.AbortReason)"
 Assert-True (@($r2.Removed).Count -eq 0) 'B-7b -Csn 없으면 삭제 0건' "Removed=$(@($r2.Removed).Count)"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# D. 삭제 판정 바인딩(VerdictProvider) 회귀 (giip 6603)
+#    호출부(cleanup-worktrees.ps1)가 어떤 판정으로 삭제하는지가 **호출 지점에서** 확인 가능해야
+#    한다(rule 48 — 판정 함수 자체는 한 곳, 호출은 여러 곳). 엔진은 주어진 바인딩을 밀어쓰지 않는다.
+# ──────────────────────────────────────────────────────────────────────────────
+Write-Output ''
+Write-Output 'D. 삭제 판정 바인딩(VerdictProvider) 회귀'
+
+$script:BoundCallCount = 0
+$strictProvider = {
+    param($orphan, $linkScan, $issueVerdict, $nowUtc, $minIdleMinutes)
+    $script:BoundCallCount = $script:BoundCallCount + 1
+    return [pscustomobject]@{ Decision = 'ManualReview'; Reason = '(test) 바인딩된 판정이 ManualReview 로 강등' }
+}
+$r3 = $null
+Invoke-GissueOrphanCleanup -ScanRoot $scanRoot -Csn 70424 -MinIdleMinutes 120 -ProtectRecentMinutes 60 `
+    -DryRun -Log $logger -ResultRef ([ref]$r3) -VerdictProvider $strictProvider
+# 기대 FAIL 케이스 — "이슈 DONE 이라 판정만으로 지웠을" 고아가 바인딩된 판정으로 삭제되지 않는다.
+Assert-True (@($r3.Removed).Count -eq 0) 'D-1 바인딩된 판정이 ManualReview 면 삭제 0건(기대 FAIL 케이스)' "Removed=$(@($r3.Removed).Count)"
+Assert-True ($script:BoundCallCount -gt 0) 'D-1b 바인딩된 판정이 실제로 호출됨' "calls=$script:BoundCallCount"
+# 기대 PASS 케이스 — 기본 바인딩(공용 판정)에서는 이슈 DONE 고아가 삭제 대상이 된다(B-2 와 동일 결론).
+$r4 = $null
+Invoke-GissueOrphanCleanup -ScanRoot $scanRoot -Csn 70424 -MinIdleMinutes 120 -ProtectRecentMinutes 60 `
+    -DryRun -Log $logger -ResultRef ([ref]$r4)
+$defaultRemoved = @(@($r4.Removed) | ForEach-Object { ([string]$_.Path).TrimEnd('\', '/') })
+Assert-True ($defaultRemoved -contains $doneNorm) 'D-2 기본 바인딩 = 공용 판정 → 이슈 DONE 고아 삭제 대상' "Removed=$($defaultRemoved -join ', ')"
+
+# 정적 가드 — 호출부는 공용 판정을 **호출만** 한다(자기 사본 정의 금지, rule 48).
+$cleanupLib = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\cleanup-worktrees.ps1')).Path
+$cleanupSrc = Get-Content -LiteralPath $cleanupLib -Raw -Encoding UTF8
+Assert-True ($cleanupSrc -notmatch 'function\s+Get-GissueOrphanCleanupVerdict') 'D-3 cleanup-worktrees.ps1 에 판정 사본 정의가 없다(rule 48)' ''
+Assert-True ($cleanupSrc -match 'Get-GissueOrphanCleanupVerdict') 'D-4 cleanup-worktrees.ps1 이 공용 판정을 명시적으로 바인딩한다' ''
+Assert-True ($cleanupSrc -match 'Invoke-GissueOrphanCleanup') 'D-5 cleanup-worktrees.ps1 이 공용 엔진을 호출한다' ''
 
 # ──────────────────────────────────────────────────────────────────────────────
 # C. 삭제 안전성 — DryRun 은 실제로 아무것도 지우지 않는다
