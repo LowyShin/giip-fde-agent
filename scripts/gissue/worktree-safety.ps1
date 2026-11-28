@@ -1986,14 +1986,19 @@ function Invoke-GissueRemnantCleanup {
             $result.Protected += [pscustomobject]@{ Path = $o.Path; Reason = "최근 $ProtectRecentMinutes 분 내 수정됨($($o.LastWriteTime))" }
             continue
         }
-        # (c) 트리 안 최신 수정시각 — 사람/다른 세션이 작업 중일 수 있음(rule 55 "사용 중 worktree 보호").
-        if ($MinIdleMinutes -gt 0 -and $o.NewestWriteUtc) {
-            $idleMin = ([datetime]::UtcNow - $o.NewestWriteUtc).TotalMinutes
-            if ($idleMin -lt $MinIdleMinutes) {
-                & $say ("PROTECTED(트리 안 파일이 {0:N0}분 전 변경 — MinIdleMinutes={1}): {2}" -f $idleMin, $MinIdleMinutes, $o.Path)
-                $result.Protected += [pscustomobject]@{ Path = $o.Path; Reason = ("최근 활동 감지({0:N0}분 전)" -f $idleMin) }
-                continue
-            }
+        # (c) 트리 안 최신 수정시각 — **공용 idle 판정 함수**를 쓴다(rule 48 — 판정 복붙 금지,
+        #     giip #6740/#6749). 이전엔 여기 같은 판정을 인라인으로 복붙해 두 벌이 있었다 —
+        #     한쪽만 고쳐지면 같은 순간에 한쪽은 보호하고 한쪽은 삭제한다(giip #2463).
+        #     잔해는 `.git` 이 없어 git 관리 디렉터리 시각이 없고 **트리 시각만** 기준이 된다.
+        #     공용 판정은 "활동 시각 판정 불가"도 Idle=false(fail-closed)로 수렴시킨다 —
+        #     고아(Orphan) 경로와 동일 의미로 수렴한다.
+        $remnantActivity = Get-GissueWorktreeActivity -WorktreePath $o.Path -Scan $o.Scan
+        $remnantIdle = Test-GissueWorktreeIdleEnough -Activity $remnantActivity `
+            -MinIdleMinutes $MinIdleMinutes -NowUtc ([datetime]::UtcNow)
+        if (-not $remnantIdle.Idle) {
+            & $say ("PROTECTED(idle 가드): {0} — {1}" -f $o.Path, $remnantIdle.Reason)
+            $result.Protected += [pscustomobject]@{ Path = $o.Path; Reason = $remnantIdle.Reason }
+            continue
         }
         # (d) 경로 형태 가드.
         $underRoot = $false
@@ -2501,4 +2506,82 @@ function Invoke-GissueOrphanCleanup {
         }
     }
     & $publish
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 8. 레포 루트 직계 고아(RootLevel) 경로 안전 판정 — 공용 순수 판정 (giip #6740/#6749)
+#
+# 왜 필요한가:
+#   `cleanup-worktrees.ps1 -RootLevelScan` 은 연결 이슈 상태를 **자기 안에서** 조회·파싱했다.
+#   그 코드가 두 가지 결함을 동시에 안고 있었다 —
+#     ① `get-issue.sh` 의 stdout 은 헤더(`=== Issue #N ===`) + JSON 혼합 형태인데 통째로
+#        `ConvertFrom-Json` 했다 → **성공 조회도 항상 파싱 실패**(Invalid JSON primitive: .)
+#        → catch → **항상 ManualReview**. 그 아래 "이슈가 없거나 DONE → 삭제 진행" 분기는
+#        죽은 코드였다(RootLevelScan 이 어느 것도 지우지 못한다).
+#     ② `get-issue.sh` 의 exit≠0 을 "이슈가 없음"으로 취급했다. 그런데 exit≠0 에는
+#        **CSN 불일치 자동 게이트(exit 2)·네트워크 오류·SK 해석 실패**도 포함된다 →
+#        **조회 권한만 없던 이슈가 삭제**된다(fail-open).
+#   그래서 이 경로의 판정을 순수 함수로 떼어내 회귀 테스트가 직접 검증하게 한다.
+#
+# ★ rule 48 — 판정(predicate)은 함수 1개, 호출은 여러 곳. 호출부(cleanup-worktrees.ps1)는
+#   이 함수를 **호출만** 한다(자기 사본을 들고 가지 않는다).
+# ★ rule 47 — 삭제 최종 조건: 연결 이슈가 **DONE 으로 명시적으로 확인된 경우에만** 삭제한다.
+#   판정값은 Done | Open | Unknown 3종뿐이며 **Absent(부재) 판정을 만들지 않는다** —
+#   giip API 는 "이슈 없음"과 "권한 없음"을 같은 응답으로 돌려주므로 부재를 삭제 근거로
+#   삼으면 조회 실패만으로 후보가 삭제된다(fail-open).
+#
+# 판정 순서(앞에서 하나라도 걸리면 확정):
+#   1. 연결 이슈 식별 불가(candidate 에 isn 이 없음) → ManualReview (rule 47 최종 조건 확인 불가)
+#   2. 연결 이슈 판정 != Done                        → ManualReview (조회 실패·권한없음은 삭제 근거 아님)
+#   3. mtime 임계 미달(AgeOk=false)                → Protected    (fail-closed)
+#   4. 그 외                                         → Delete
+function Get-GissueRootLevelCleanupVerdict {
+    param(
+        [Parameter(Mandatory = $true)]$Candidate,
+        $IssueVerdict = $null
+    )
+    # (1) 연결 이슈 식별 불가 — 이름에서 isn 을 못 뽑았으면 rule 47 최종 조건을 확인할 수 없다.
+    $isn = $null
+    if ($null -ne $Candidate) {
+        $prop = $Candidate.PSObject.Properties['Isn']
+        if ($null -ne $prop -and $prop.Value) { $isn = $prop.Value }
+    }
+    if ($null -eq $isn) {
+        return [pscustomobject]@{
+            Decision = 'ManualReview'
+            Reason   = '연결 이슈 식별 불가(디렉터리 이름에서 isn 추출 실패) — rule 47 최종 조건 확인 불가(fail-closed)'
+        }
+    }
+    # (2) 연결 이슈 상태 — DONE 이 **명시적으로** 확인된 경우만 삭제 허용(rule 47 최종 조건).
+    if ($null -eq $IssueVerdict) {
+        return [pscustomobject]@{
+            Decision = 'ManualReview'
+            Reason   = "연결 이슈 isn=$isn 상태 미확인(조회 결과 없음) — 삭제 보류(rule 47 최종 조건)"
+        }
+    }
+    $iv = "$($IssueVerdict.Verdict)"
+    if ($iv -ne 'Done') {
+        $st = if ($IssueVerdict.Status) { "$($IssueVerdict.Status)" } else { '미확인' }
+        return [pscustomobject]@{
+            Decision = 'ManualReview'
+            Reason   = "연결 이슈 isn=$isn 상태=$st — 삭제 보류(rule 47 최종 조건): $($IssueVerdict.Detail)"
+        }
+    }
+    # (3) mtime 임계 — 후보 탐지 단계(Get-GissueRootLevelOrphanCandidates)가 이미 산출한
+    #     AgeOk 를 그대로 쓴다(판정 복붙 금지 — 여기서 mtime 을 다시 계산하지 않는다).
+    $ageOk = $true
+    if ($null -ne $Candidate) {
+        $ageProp = $Candidate.PSObject.Properties['AgeOk']
+        if ($null -ne $ageProp) { $ageOk = [bool]$ageProp.Value }
+    }
+    if (-not $ageOk) {
+        return [pscustomobject]@{
+            Decision = 'Protected'
+            Reason   = '디렉터리 mtime 이 임계 이내 — 최근 작업 가능성(보류)'
+        }
+    }
+    return [pscustomobject]@{
+        Decision = 'Delete'
+        Reason   = "연결 이슈 isn=$isn DONE 확인 + mtime 임계 통과 — 삭제 허용(rule 47 최종 조건 충족)"
+    }
 }

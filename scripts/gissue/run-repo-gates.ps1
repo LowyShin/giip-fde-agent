@@ -106,7 +106,10 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 # 2026-11-28: 고아(Orphan) 경로 idle 가드·연결 이슈 판정 회귀 테스트 1건
 #   (test-orphan-scan-idle-guard.ps1, giip 6603/#6724) 추가 → 65 → 66.
 #   (실재 ps1 테스트 66건으로 2026-11-28 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
-$ExpectedPs1TestCount = 66
+# 2026-11-29: RootLevelScan 연결 이슈 판정 파싱 결함 + RemnantScan idle 가드 인라인 복붙 회귀 테스트 1건
+#   (test-rootlevel-remnant-verdict.ps1, giip 6740/#6749) 추가 → 66 → 67.
+#   (실재 ps1 테스트 67건으로 2026-11-29 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
+$ExpectedPs1TestCount = 67
 $ExpectedMjsTestCount = 11
 
 function Write-Gate([string]$Message) {
