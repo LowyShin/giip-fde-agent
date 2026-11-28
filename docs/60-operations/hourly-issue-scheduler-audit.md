@@ -81,17 +81,18 @@
 | :-- | :-- |
 | `scripts/gissue/verify-nested-repo.ps1` | nested 체크아웃 무결성 6종 검사(경로 존재 / 유효 git 레포 / **bare 아님** / origin 접미사 일치 / `-RequiredFiles` 존재 / `-RequiredPsDir` 안 `*.ps1` 1개 이상). 마지막 줄은 항상 `RESULT: PASS` 또는 `RESULT: FAIL: <사유>…`, exit 0/1 |
 | `scripts/gissue/worktree-safety.ps1` | worktree 판정·삭제 엔진 정본(rule 55 절차 내장) |
-| `scripts/gissue/cleanup-worktrees.ps1` | 위 엔진의 CLI 진입점(`-RepoPath` / `-AllRepos` / `-OrphanScan` / `-RemnantScan`). **`-OrphanScan` 는 `-Csn` 이 필수**다(연결 이슈 상태 판정 수단 — 없으면 exit 1) |
+| `scripts/gissue/cleanup-worktrees.ps1` | 위 엔진의 CLI 진입점(`-RepoPath` / `-AllRepos` / `-OrphanScan` / `-RemnantScan` / `-RootLevelScan`). **`-OrphanScan` 와 `-RootLevelScan` 는 `-Csn` 이 필수**다(연결 이슈 상태 판정 수단 — 없으면 exit 1) |
 | `scripts/gissue/code-freshness.ps1` | "지금 메모리의 코드가 낡았는가" 가드. 낡았으면 파괴적 작업을 건너뛰고 다음 `:07` 에 넘긴다 |
 
 `verify-nested-repo.ps1` 은 **의도적으로 detect-and-halt 전용**입니다. 자동 재clone / 자동 복구를
 추가하지 마세요 — 애초에 "무언가 잘못된 레포를 자동으로 clone 했다"가 giip #1365 사고의 원인이고
 그 프로세스는 아직 특정되지 않았습니다. 복구는 사람이 판단합니다.
 
-`cleanup-worktrees.ps1` 의 orphan 정리는 **(a) git worktree 로 정식 등록되지 않았고 (b) 이슈가
-DONE 이거나 이슈 자체가 없고 (c) 24시간 이상 방치된** 것만 지웁니다. READY/PENDING/IN_PROGRESS/
+`cleanup-worktrees.ps1` 의 orphan 정리는 **(a) git worktree 로 정식 등록되지 않았고 (b) 연결 이슈가
+DONE 으로 명시적으로 확인됐고 (c) 24시간 이상 방치된** 것만 지웁니다. READY/PENDING/IN_PROGRESS/
 REVIEW/TESTED 이슈에 연결된 워크트리와 `git worktree list` 에 정식 등록된 워크트리는 **절대**
 건드리지 않습니다(사람이 그 안에서 작업 중일 수 있습니다). 배경은 §10 과 giip #1540 입니다.
+이슈 "부재" 와 "권한 없음" 이 API 응답으로 구분되지 않으므로 **부재는 삭제 근거가 아닙니다**.
 
 > **정정(2026-11-28, giip 6603/#6724)** — orphan 정리(`-OrphanScan`) 경로가 **idle 가드 없이**
 > 동작하고 있었습니다. 고아 판정은 `Get-GissueOrphanWorktree` 로 출발하는데 idle 파라미터를
@@ -110,6 +111,26 @@ REVIEW/TESTED 이슈에 연결된 워크트리와 `git worktree list` 에 정식
 > `Invoke-GissueOrphanCleanup` 에 전달합니다(`-VerdictProvider`). 즉 "이 CLI 가 어떤 판정으로,
 > 어떤 idle 임계로 삭제하는가"가 **호출 지점에서** 읽힙니다 — 판정 사본이 다시 복붙되어도
 > 그 파일만 보고 알 수 없던 구조를 없앱니다(rule 48). 판정 함수·판정 순서·임계값은 그대로입니다.
+>
+> **정정(2026-11-29, giip 6740/#6749)** — `-RootLevelScan`(레포 루트 직계 고아) 경로와
+> `-RemnantScan`(`.git` 없는 잔해) 경로에 남아 있던 두 결함을 수리했습니다.
+> ① **`-RootLevelScan` 의 연결 이슈 판정 파싱 결함(fail-open)** — 이 경로는 연결 이슈 상태를
+>    **자기 안에서** 조회·파싱하고 있었습니다. `get-issue.sh` 의 stdout 은 헤더(`=== Issue #N ===`)
+>    + JSON 혼합 형태인데 통째로 `ConvertFrom-Json` 해서 **성공 조회도 항상 파싱 실패** →
+>    항상 수동확인(삭제 경로가 죽은 코드)이었고, 조회 `exit≠0`(CSN 불일치 자동 게이트·네트워크
+>    오류·SK 해석 실패)을 **"이슈가 없음"으로 취급해 삭제 진행**으로 흘렸습니다(fail-open —
+>    조회 권한만 없던 이슈가 삭제될 수 있었음). 이제 이 경로도 공용 판정
+>    (`worktree-safety.ps1` 의 `Get-GissueRootLevelCleanupVerdict` + `Get-GissueIssueCleanupVerdict`)을
+>    태웁니다. 판정값은 **Done | Open | Unknown 3종뿐**이고 **"부재" 판정은 없습니다** —
+>    삭제 허용은 연결 이슈가 **DONE 으로 명시적으로 확인된 경우에만** 성립합니다.
+>    순서: ① 연결 이슈 식별 불가 → 수동확인 ② 판정 != Done → 수동확인 ③ mtime 임계 미달 → 보호
+>    ④ 그 외 → 삭제.
+> ② **`-RemnantScan` 의 idle 판정 인라인 복붙(rule 48)** — 이 경로는 공용 idle 판정
+>    (`Test-GissueWorktreeIdleEnough`)을 쓰지 않고 같은 판정을 **인라인으로 복붙**해 두 벌이
+>    있었습니다. 한쪽만 고쳐지면 같은 순간에 한쪽은 보호하고 한쪽은 삭제합니다(giip #2463).
+>    인라인 판정은 "활동 시각을 판정할 수 없음"(빈 트리·링크 상한 초과)을 **"활동 없음"으로
+>    오독해 삭제 진행**으로 흘렸습니다. 이제 공용 판정을 태우므로 **판정 불가도 보류(fail-closed)**
+>    로 수렴합니다(고아 경로와 동일 의미).
 
 > **정정(2026-11-14, isn=5175)** — 위 문장은 **orphan 정리(`-OrphanScan`) 경로**에 대한 것입니다.
 > `git worktree list` 에 **정식 등록된** 워크트리는 별도 경로(`-RepoPath` / `-AllRepos`)에서

@@ -80,8 +80,11 @@ push 직후의 clean 상태는 작업의 끝이 아니라 중간 지점이다.
 
 ## 일반 worktree 의 "고유 커밋 없음"(조상) 판정 (giip 6401/6423 신설)
 
-> **판정은 한 곳에서만 한다** — `scripts/gissue/worktree-safety.ps1` 의
-> `Invoke-GissueWorktreeCleanupForRepo` 가 유일한 판정 지점이다(rule 48).
+> **판정은 한 곳에서만 한다** — 이 **조상 판정**의 유일한 지점은 `scripts/gissue/worktree-safety.ps1`
+> 안의 `Invoke-GissueWorktreeCleanupForRepo` 다(rule 48 — 판정 파일은 하나, 그 안의 판정 함수마다
+> 관찰 대상이 다르다. 고아 경로의 공용 판정은 `Get-GissueOrphanCleanupVerdict`,
+> 레포 루트 직계 고아 경로의 공용 판정은 `Get-GissueRootLevelCleanupVerdict` 다 —
+> **파일 안에서 같은 이름의 판정이 두 벌 생기지 않게** 하는 것이 요점이다).
 
 위의 "고유 커밋 없음"(HEAD 가 `origin/main` 의 조상) 판정은 **Claude Code 격리 계열 전용이 아니다** —
 **모든 worktree** 에 병행한다. 추가한 이유:

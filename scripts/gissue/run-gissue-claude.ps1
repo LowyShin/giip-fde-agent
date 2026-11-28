@@ -1773,7 +1773,7 @@ function Remove-GissueOrphanWorktrees($csn, $workdir) {
 
         # ── giip #3590: 레포 루트 직계 고아 스캔 (.worktrees/ 하위가 아닌 레포 루트 직계) ──
         # 2단계 이상 레포 구조(<workdir>/<repo>/)에서 <repo> 루트 직계에 놓인 고아를 별도로 탐지한다.
-        # 판정: 이름 (?:isn|giip|issue|pr)-?(\d+) 매칭 + worktree list 미등록 + 이슈 DONE/부재 + mtime 24h+.
+        # 판정: 이름 (?:isn|giip|issue|pr)-?(\d+) 매칭 + worktree list 미등록 + 이슈 DONE(명시 확인) + mtime 24h+.
         # 이 스캔은 cleanup-worktrees.ps1 의 -RootLevelScan 모드를 호출한다.
         $cleanupScript = Join-Path $PSScriptRoot 'cleanup-worktrees.ps1'
         if ((Test-Path -LiteralPath $cleanupScript) -and $repoPaths.Count -gt 0) {

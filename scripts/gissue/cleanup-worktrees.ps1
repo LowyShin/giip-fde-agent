@@ -95,6 +95,8 @@
 #   삭제로 회수하되 rule 55 §1~3 을 더 엄격히 적용한다(링크 선검사 → §2-예외 3조건 판정 → 삭제 직전
 #   2차 링크 재검사 → 항목별 삭제 → 인접 repo 즉시 재검증). 판정 엔진 정본은 worktree-safety.ps1 의
 #   `Invoke-GissueRemnantCleanup` 이다.
+#   ★ idle(활동) 판정은 공용 순수 함수 `Test-GissueWorktreeIdleEnough` 1개를 쓴다(rule 48 —
+#     이 경로에 같은 판정을 인라인 복붙하지 않는다. giip #6740/#6749).
 param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Repo')][string]$RepoPath,
     # giip #2440 원인 3(스코프 갭): csn-projects.json 등록 전 레포를 한 번에 훑는다.
@@ -114,7 +116,7 @@ param(
     [Parameter(ParameterSetName = 'RootLevel')][string[]]$ScanRoot = @('D:\temp\worktrees'),
     # -RepoRoots: RootLevelScan 모드에서 스캔할 레포 루트 배열. 각 경로의 직계 자식을 훑는다.
     [Parameter(ParameterSetName = 'RootLevel')][string[]]$RepoRoots = @(),
-    # -Csn: RootLevelScan 모드에서 giip 이슈 DONE/부재 확인용 CSN.
+    # -Csn: RootLevelScan 모드에서 giip 이슈 DONE 확인용 CSN(조회 SK 선택용).
     #   giip #6603/#6724: -OrphanScan 도 **연결 이슈 상태 확인**이 필수다(rule 47 최종 조건 —
     #   연결 이슈가 DONE 으로 확인돼야 삭제한다). 판정 수단 없이 삭제 경로를 열지 않기 위해
     #   Orphan parameter set 에도 붙이고, -Csn <= 0 이면 그 모드에서 exit 1 한다.
@@ -247,7 +249,10 @@ if ($RemnantScan) {
 # ===========================================================================
 # -RootLevelScan 모드 (giip #3590) — 레포 루트 직계 고아 후보 회수.
 # giip 2660 후속: .worktrees/ 하위가 아닌 레포 루트 직계에 놓인 고아를 회수한다.
-# 판정: 이름 (?:isn|giip|issue|pr)-?(\d+) 매칭 + worktree list 미등록 + 이슈 DONE/부재 + mtime 24h 초과.
+# 판정: 이름 (?:isn|giip|issue|pr)-?(\d+) 매칭 + worktree list 미등록 + 이슈 DONE(명시 확인) + mtime 24h 초과.
+#   ★ 판정 자체는 공용 순수 함수 `Get-GissueRootLevelCleanupVerdict` 1개가 담당한다(rule 48).
+#     연결 이슈 상태 조회도 공용 `Get-GissueIssueCleanupVerdict`(판정값 Done|Open|Unknown)가 담당하며,
+#     **조회 실패는 삭제 근거가 아니다** — "이슈 부재" 판정을 만들지 않는다(giip #6740/#6749).
 # 삭제: rule 55 절차(링크 선검사 → §2-예외 3조건 → 대상 건전성 → 정션만 제거 → 사후 재검증 → 디렉터리 삭제).
 # ===========================================================================
 if ($RootLevelScan) {
@@ -281,47 +286,31 @@ if ($RootLevelScan) {
             continue
         }
 
-        # (b) mtime 24h 초과 확인.
-        if (-not $c.AgeOk) {
-            Write-CleanupLog "SKIP(mtime 24h 미만): $($c.Path)"
-            continue
-        }
-
-        # (c) giip 이슈 DONE/부재 확인.
-        $issueStatus = $null
-        $issueDoneOrAbsent = $false
+        # (b)(c) 삭제 판정 — **공용 순수 판정 1개**만 쓴다(rule 48 — 판정 로직 복붙 금지).
+        #   연결 이슈 상태 조회도 공용 `Get-GissueIssueCleanupVerdict` 가 담당한다.
+        #   ★ 조회가 실패해도(네트워크 오류 · CSN 불일치 자동 게이트 exit 2 · SK 해석 실패)
+        #     **삭제 근거가 되지 않는다** — 판정값은 Done | Open | Unknown 3종뿐이고
+        #     "Absent(부재)" 판정은 없다. giip API 는 "이슈 없음"과 "권한 없음"을 구분해 주지
+        #     않으므로 부재/조회 실패를 삭제 근거로 삼으면 조회 권한만 없던 이슈가 삭제된다
+        #     (fail-open — giip #6740/#6749).
+        $issueVerdict = $null
         if ($c.Isn) {
-            $getIssueScript = Join-Path $PSScriptRoot 'get-issue.sh'
-            if (Test-Path -LiteralPath $getIssueScript) {
-                try {
-                    $raw = bash $getIssueScript $c.Isn $Csn 2>&1
-                    if ($LASTEXITCODE -eq 0 -and $raw) {
-                        $json = $raw | ConvertFrom-Json
-                        if ($null -ne $json.issue) {
-                            $issueStatus = $json.issue.status
-                            $issueDoneOrAbsent = ($issueStatus -eq 'DONE')
-                        }
-                    } else {
-                        # 이슈가 없으면 부재 → DONE/부재 조건 충족
-                        $issueDoneOrAbsent = $true
-                    }
-                } catch {
-                    Write-CleanupLog "WARN: 이슈 $c.Isn 상태 조회 실패 — $($_.Exception.Message) — 후보 보류"
-                    $rlManual += [pscustomobject]@{ Path = $c.Path; Reason = "이슈 $c.Isn 상태 조회 실패: $($_.Exception.Message)" }
-                    continue
-                }
-            } else {
-                Write-CleanupLog "WARN: get-issue.sh 없음 — 이슈 $c.Isn 상태 확인 불가, 후보 보류"
-                $rlManual += [pscustomobject]@{ Path = $c.Path; Reason = "get-issue.sh 없어 이슈 $c.Isn 상태 확인 불가" }
-                continue
-            }
+            $issueVerdict = Get-GissueIssueCleanupVerdict -Isn ([int]$c.Isn) -Csn $Csn
+            $istatus = if ($issueVerdict.Status) { $issueVerdict.Status } else { '미확인' }
+            Write-CleanupLog "  연결 이슈 isn=$($c.Isn) 판정=$($issueVerdict.Verdict) (상태=$istatus)"
         }
-
-        if ($null -ne $issueStatus -and -not $issueDoneOrAbsent) {
-            Write-CleanupLog "SKIP(이슈 OPEN): $($c.Path) — 이슈 $c.Isn 상태=$issueStatus"
+        $rlVerdict = Get-GissueRootLevelCleanupVerdict -Candidate $c -IssueVerdict $issueVerdict
+        if ($rlVerdict.Decision -eq 'Protected') {
+            Write-CleanupLog "SKIP(보류): $($c.Path) — $($rlVerdict.Reason)"
+            $rlProtected += [pscustomobject]@{ Path = $c.Path; Reason = $rlVerdict.Reason }
             continue
         }
-        # 이슈가 없거나 DONE → 삭제 진행.
+        if ($rlVerdict.Decision -eq 'ManualReview') {
+            Write-CleanupLog "MANUAL-REVIEW: $($c.Path) — $($rlVerdict.Reason)"
+            $rlManual += [pscustomobject]@{ Path = $c.Path; Reason = $rlVerdict.Reason }
+            continue
+        }
+        # 판정 = Delete → 아래 rule 55 삭제 절차로 진행.
 
         # (d) rule 55 §1-2 링크 선검사.
         $linkScan = Get-GissueWorktreeLinkScan -Path $c.Path -MaxLinks 2
