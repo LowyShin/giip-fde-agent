@@ -2294,9 +2294,26 @@ function Invoke-GissueOrphanCleanup {
         [string[]]$ProtectedPaths = @(),
         [switch]$DryRun,
         [scriptblock]$Log = $null,
-        [ref]$ResultRef = $null
+        [ref]$ResultRef = $null,
+        # ★ 삭제 판정 바인딩(giip 6603). 기본값 = 공용 순수 판정 `Get-GissueOrphanCleanupVerdict`.
+        #   호출부(cleanup-worktrees.ps1)가 이 자리를 명시적으로 채우면 "이 경로의 삭제는 어떤 판정으로
+        #   결정되는가"가 **호출 지점**에서 확인 가능하다 — 호출부가 자기 사본을 들고 가지 않는다는
+        #   것(rule 48: 판정 함수 자체는 한 곳에만 두고 호출만 여러 곳)이 코드로 드러난다.
+        #   계약: param($orphan, $linkScan, $issueVerdict, $nowUtc, $minIdleMinutes) → {Decision;Reason}
+        #  임계값은 인자로 넘긴다(클로저 변수 캡처에 의존하지 않는다).
+        [scriptblock]$VerdictProvider = $null
     )
     $say = { param($m) if ($Log) { & $Log $m } else { Write-Output $m } }
+    # ★ 삭제 판정 함수 자체는 공용 순수 함수 1개뿐이다(rule 48). 여기서는 "어떤 판정을 쓸지"만
+    #   결정한다 — 기본은 공용 판정, 호출부가 바인딩하면 그것이 쓰인다(바인딩은 호출 시점 해석).
+    $verdictFn = $VerdictProvider
+    if ($null -eq $verdictFn) {
+        $verdictFn = {
+            param($orphan, $linkScan, $issueVerdict, $nowUtc, $minIdleMinutes)
+            Get-GissueOrphanCleanupVerdict -Orphan $orphan -MinIdleMinutes $minIdleMinutes `
+                -LinkScan $linkScan -IssueVerdict $issueVerdict -NowUtc $nowUtc
+        }
+    }
     $result = [pscustomobject]@{
         ScannedTotal = 0; OrphanTotal = 0
         Removed = @(); Protected = @(); ManualReview = @(); Malformed = @()
@@ -2414,8 +2431,8 @@ function Invoke-GissueOrphanCleanup {
         # (e) 공용 판정 — idle 가드 + 연결 이슈 + 등록정보 (rule 47/48).
         #     ★ idle 판정은 어떤 git 명령보다 먼저 수행한다(git status 가 관리 디렉터리 mtime 을
         #     "지금"으로 갱신하면 idle 가드가 영영 멈춘다 — giip #2463 실측).
-        $verdict = Get-GissueOrphanCleanupVerdict -Orphan $o -MinIdleMinutes $MinIdleMinutes `
-            -LinkScan $linkScan -IssueVerdict $issueVerdict -NowUtc ([datetime]::UtcNow)
+        #     판정 함수 자체는 Get-GissueOrphanCleanupVerdict 하나뿐이다(위 $verdictFn 바인딩).
+        $verdict = & $verdictFn $o $linkScan $issueVerdict ([datetime]::UtcNow) $MinIdleMinutes
         if ($verdict.Decision -eq 'Protected') {
             & $say "PROTECTED(idle 가드): $($o.Path) — $($verdict.Reason)"
             $result.Protected += [pscustomobject]@{ Path = $o.Path; Reason = $verdict.Reason }

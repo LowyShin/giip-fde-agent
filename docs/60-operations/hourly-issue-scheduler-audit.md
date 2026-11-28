@@ -104,6 +104,12 @@ REVIEW/TESTED 이슈에 연결된 워크트리와 `git worktree list` 에 정식
 > 순으로 강등됩니다. 삭제 허용은 **연결 이슈가 DONE 인 것이 확인된 경우에만** 성립합니다
 > (이슈 "부재" 와 "권한 없음" 이 API 응답으로 구분되지 않으므로 부재는 삭제 근거가 아닙니다).
 > `-OrphanScan` 은 **`-Csn` 이 필수**입니다(연결 이슈 상태 판정 수단 — 없으면 exit 1).
+>
+> **정정(2026-11-29, giip 6603)** — 위 판정 함수(`Get-GissueOrphanCleanupVerdict`)는 **한 곳에만**
+> 있고, CLI 진입점 `cleanup-worktrees.ps1` 은 그것을 **명시적으로 바인딩**해
+> `Invoke-GissueOrphanCleanup` 에 전달합니다(`-VerdictProvider`). 즉 "이 CLI 가 어떤 판정으로,
+> 어떤 idle 임계로 삭제하는가"가 **호출 지점에서** 읽힙니다 — 판정 사본이 다시 복붙되어도
+> 그 파일만 보고 알 수 없던 구조를 없앱니다(rule 48). 판정 함수·판정 순서·임계값은 그대로입니다.
 
 > **정정(2026-11-14, isn=5175)** — 위 문장은 **orphan 정리(`-OrphanScan`) 경로**에 대한 것입니다.
 > `git worktree list` 에 **정식 등록된** 워크트리는 별도 경로(`-RepoPath` / `-AllRepos`)에서

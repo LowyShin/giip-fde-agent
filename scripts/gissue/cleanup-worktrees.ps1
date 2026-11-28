@@ -69,6 +69,12 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File cleanup-worktrees.ps1 -OrphanScan [-DryRun] [-Protect <경로>,...] [-ScanRoot <경로>]
 #
+#   ★ 삭제 판정(giip 6603): 고아를 지울지 말지는 **공용 순수 판정 `Get-GissueOrphanCleanupVerdict`
+#     하나**로 결정한다 — 공용 idle 가드(실제 파일 활동 기준) + 연결 이슈 상태(DONE 확인 시에만 삭제
+#     허용) + 등록정보 소실(dangling .git → 수동확인 강등). 판정 함수 자체는 worktree-safety.ps1 에
+#     있고 이 파일은 **호출만** 한다(rule 48 — 판정 로직 복붙 금지). 이 모드는 `-Csn` 이 없으면
+#    (rule 47 최종 조건 확인 수단 없음) 아무것도 지우지 않고 exit 1 한다.
+#
 #   고아는 등록정보가 없어 `git worktree remove` 가 통하지 않는다. 그래서 디렉터리 삭제로 회수하되
 #   rule 55 절차(링크 선검사 → 항목별 삭제 → 인접 repo 재검증)를 그대로, 오히려 더 엄격하게 적용한다:
 #     - 정션/심볼릭 링크를 가진 고아는 **삭제하지 않는다**. giip #2438 §2-예외는 2026-09-14 에
@@ -458,10 +464,20 @@ if ($OrphanScan) {
     # ★ 판정 엔진의 정본은 worktree-safety.ps1 의 Invoke-GissueOrphanCleanup 이다
     #   (rule 48 — 고아 경로의 판정 로직을 이 파일에 복붙하지 않는다).
     #   고아 판정에 공용 idle 가드 + 연결 이슈 상태 판정 + 등록정보 소실 판정이 들어간다.
+    # ★ 삭제 판정 바인딩(giip 6603): 이 경로의 삭제를 결정하는 판정은 공용 순수 함수
+    #   `Get-GissueOrphanCleanupVerdict` 하나뿐이다. 엔진의 기본값에도 같은 함수가 들어가 있지만,
+    #   호출 지점에서 **명시적으로** 바인딩한다 — "이 CLI 가 어떤 판정으로 삭제하는가"가 이 파일에서
+    #   확인 가능해야 하고(복붙 회귀를 막는다), 임계값도 호출부가 결정한 값이 그대로 전달되어야 한다.
+    #   판정 함수 자체는 worktree-safety.ps1 한 곳에 있다(rule 48 — 여기서 복제하지 않는다).
+    $verdictProvider = {
+        param($orphan, $linkScan, $issueVerdict, $nowUtc, $minIdleMinutes)
+        Get-GissueOrphanCleanupVerdict -Orphan $orphan -MinIdleMinutes $minIdleMinutes `
+            -LinkScan $linkScan -IssueVerdict $issueVerdict -NowUtc $nowUtc
+    }
     $oo = $null
     Invoke-GissueOrphanCleanup -ScanRoot $ScanRoot -Csn $Csn -MinIdleMinutes $MinIdleMinutes `
         -ProtectRecentMinutes $ProtectRecentMinutes -ProtectedPaths $Protect -DryRun:$DryRun `
-        -Log { param($m) Write-CleanupLog $m } -ResultRef ([ref]$oo)
+        -Log { param($m) Write-CleanupLog $m } -ResultRef ([ref]$oo) -VerdictProvider $verdictProvider
     if ($null -eq $oo) {
         Write-CleanupLog 'ERROR: 고아 정리 엔진이 결과를 돌려주지 않았습니다.'
         exit 1
