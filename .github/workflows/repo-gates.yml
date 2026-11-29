@@ -45,7 +45,7 @@ jobs:
         with:
           node-version: 24
       - name: Run repo gates (ps1)
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipSlackBotTests
 
   mjs-gates:
     name: MJS gates (정본 게이트 + mjs 회귀 테스트)
@@ -57,4 +57,21 @@ jobs:
         with:
           node-version: 24
       - name: Run repo gates (mjs)
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipPs1Tests
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipPs1Tests -SkipSlackBotTests
+
+  # [giip 6822 · 원본 6804/6812] slack-bot 회귀 테스트 스위트(slack-bot/tests/*.test.js)를
+  # 정본 게이트에 결선한다. PR #595 가 고친 "csn 언어 캐시 환경파일 영속화 계약"의 회귀 테스트가
+  # 어디에도 자동 실행되지 않아 재발해도 CI 가 잡지 못하는 공백이 있었다.
+  # 판정 로직은 scripts/gissue/lib/slackbot-suite-gate.ps1 한 곳에 있고, 여기서는 **진입점만** 부른다
+  # (rule 48 — YAML 에 판정 조건을 복붙하지 않는다).
+  slackbot-suite-gates:
+    name: Slack bot suite gates (slack-bot 회귀 테스트 스위트)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run repo gates (slack-bot suite)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipPs1Tests -SkipMjsTests -SkipLinkScan
