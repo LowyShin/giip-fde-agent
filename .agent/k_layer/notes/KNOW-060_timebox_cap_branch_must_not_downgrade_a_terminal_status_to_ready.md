@@ -36,7 +36,7 @@ metadata:
 - `scripts/gissue/lib/timebox-status-guard.ps1` (신규) — 순수 판정 라이브러리. 파일·DB·네트워크에 닿지 않는다. 조회는 호출부가 하고 판정만 이 파일에 둔다 → 회귀 테스트가 러너와 **같은 코드**를 닷소싱해 검증한다.
 - `scripts/gissue/run-gissue-claude.ps1` — 40분 캡 분기가 현재 상태·현재 제목을 조회(`lib/only-isn.ps1` 의 `Get-GissueIssueByIsn`)하고 종결이면 `[TIMEBOX-DONE-PRESERVED]` 사유 코멘트만 남긴다(READY 전이 없음 · 후속 등록 없음). 조회 실패·교차 CSN 응답은 fail-open.
 - `scripts/gissue/lib/overtime-split.ps1` — NOSPLIT 경로의 종결 보존 판정을 공용 순수 함수로 위임(코멘트 표식 `[OVERTIME-NOSPLIT-KEEP]` 와 `DONE(preserved)` 의미는 유지). **정본에만 있던 결함**이 이식본의 가드로 메워진다.
-- `scripts/gissue/tests/test-timebox-guard.ps1` (신규) — 순수판정 17 · 코멘트형식 5 · 러너배선 18 · 자기검증 3 = **PASS 43 / FAIL 0**. 자기검증 절은 돌연변이 구현이 같은 검사에서 FAIL 로 잡히는지 확인해 거짓 PASS 를 배제한다.
+- `scripts/gissue/tests/test-timebox-guard.ps1` (신규) — 순수판정 17 · 코멘트형식 5 · 러너배선 18 · 자기검증 3 · 규칙 문서 양방향 링크 8 · 캐리어오버 PR 귀속 규칙 6 = **PASS 57 / FAIL 0**. 자기검증 절은 돌연변이 구현·문서본이 같은 검사에서 FAIL 로 잡히는지 확인해 거짓 PASS 를 배제한다.
 - `scripts/gissue/tests/test-overtime-split.ps1` — NOSPLIT 경로의 DONE 보존 회귀 케이스(Shadow 모드 쓰기 0건 포함).
 - `scripts/gissue/run-repo-gates.ps1` — ps1 테스트 기대값 67 → 68.
 
