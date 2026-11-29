@@ -108,8 +108,10 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 #   (실재 ps1 테스트 66건으로 2026-11-28 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
 # 2026-11-29: RootLevelScan 연결 이슈 판정 파싱 결함 + RemnantScan idle 가드 인라인 복붙 회귀 테스트 1건
 #   (test-rootlevel-remnant-verdict.ps1, giip 6740/#6749) 추가 → 66 → 67.
-#   (실재 ps1 테스트 67건으로 2026-11-29 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
-$ExpectedPs1TestCount = 67
+# 2026-11-29: 시간 캡 초과 시 "종결 상태는 READY 로 되돌리지 않는다" 회귀 테스트 1건
+#   (test-timebox-guard.ps1, giip 6739) 추가 → 67 → 68.
+#   (실재 ps1 테스트 68건으로 2026-11-29 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
+$ExpectedPs1TestCount = 68
 $ExpectedMjsTestCount = 11
 
 function Write-Gate([string]$Message) {
