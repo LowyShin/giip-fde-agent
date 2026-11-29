@@ -32,8 +32,24 @@ function Test-GissueAutoOpsTitle {
     return ($t -eq $script:GissueAutoOpsTitlePrefix -or $t.StartsWith($script:GissueAutoOpsTitlePrefix))
 }
 
+# 지정 이슈 1건의 조회에 쓸 **상태 목록**(순수 — 파일·DB·네트워크 없음).
+#
+# 왜 목록이 필요한가 (giip 6814 실측):
+#   이 조회는 40분 캡(timebox) 분기의 "종결 상태 보존" 가드가 읽는 **유일한 공급원**이다.
+#   run-gissue-claude.ps1 4292행 → Get-GissueIssueByIsn → Get-GissueTimeboxStatusDecision.
+#   그런데 조회 상태 목록에 CANCELLED/CLOSED 가 없으면, 그 상태의 이슈는 조회 Row=null 이 되어
+#   **fail-open 으로 READY 로 되돌려진다** — 보존 가드가 "보호한다"고 선언한 종결 상태 3종 중
+#   2종이 실제로는 보호되지 않는 구조였다(가드는 순수 판정만 정확했고, 판정 입력이 닿지 않았다).
+#
+# 불변식(회귀 테스트가 고정): **보존 집합(lib/timebox-status-guard.ps1 의
+#   $GissueTimeboxPreserveStatuses)의 모든 값은 반드시 이 조회 목록에 포함돼야 한다.**
+#   포함되지 않은 상태는 조회 Row=null → fail-open → READY 복귀 → 보존 가드가 동작하지 않는다.
+function Get-GissueIssueLookupStatuses {
+    return @('PENDING', 'READY', 'IN_PROGRESS', 'REVIEW', 'TESTED', 'NEEDS_DECISION', 'DONE', 'CANCELLED', 'CLOSED')
+}
+
 # 지정 이슈 1건의 조회 — list-issues.js --status 직접 조회(큐가 아닌 전 상태 조회라
-# NEEDS_DECISION·DONE 도 보인다). 반환: @{ Row = <행 또는 $null>; Error = <문자열 또는 ''> }
+# NEEDS_DECISION·DONE·CANCELLED·CLOSED 도 보인다). 반환: @{ Row = <행 또는 $null>; Error = <문자열 또는 ''> }
 # Row = @{ Isn; Title; Status; Csn } (Csn 은 응답이 실제로 돌려준 소속 — giip #4116).
 function Get-GissueIssueByIsn {
     param(
@@ -44,7 +60,8 @@ function Get-GissueIssueByIsn {
         [Parameter(Mandatory)][int]$Isn
     )
     try {
-        $raw = & node $ListIssuesScript --csn $Csn --status 'PENDING,READY,IN_PROGRESS,REVIEW,TESTED,NEEDS_DECISION,DONE' --accounts-file $AccountsFile --api-base $ApiBase --json 2>&1
+        $lookupStatuses = (Get-GissueIssueLookupStatuses) -join ','
+        $raw = & node $ListIssuesScript --csn $Csn --status $lookupStatuses --accounts-file $AccountsFile --api-base $ApiBase --json 2>&1
         if ($LASTEXITCODE -ne 0) {
             return @{ Row = $null; Error = "list-issues exit=$LASTEXITCODE`: $(($raw | Out-String).Trim())" }
         }

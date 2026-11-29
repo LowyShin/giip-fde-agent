@@ -18,6 +18,9 @@
 #   B. 코멘트 형식 — 보존 사유 코멘트의 첫 줄이 반드시 "[TIMEBOX-DONE-PRESERVED]" 로 시작한다
 #   C. 러너 배선 가드 — 현재 상태 조회가 READY 전이보다 앞, 보존 분기가 READY 전이·후속 등록을 포함하지 않음
 #   D. 자기 검증 — 이 검사가 실제로 FAIL 을 감지하는가 (rule 42: 항상 PASS 하는 검사기는 통과와 구분되지 않는다)
+#   E. 규칙 문서 양방향 링크 / F. 캐리어오버 PR 귀속 규칙 (giip 6806)
+#   G. 조회 공급원 가드 — 보존 집합(DONE/CANCELLED/CLOSED)의 상태를 **조회가 실제로 볼 수 있어야** 한다
+#      (giip 6814 — 판정만 정확하고 판정 입력(조회 Row)이 그 상태를 못 보면 fail-open 으로 READY 복귀)
 #
 # 실행: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/tests/test-timebox-guard.ps1
 # 종료코드: 0 = 전건 PASS, 1 = 1건 이상 FAIL
@@ -192,6 +195,36 @@ Assert-True ($auditSrc.Contains('PR URL')) 'F-4 감사 문서가 이슈 코멘�
 $mutantAudit = $auditSrc -replace 'prMatchesIsn', 'REMOVED-ATTRIBUTION-RULE'
 Assert-True (-not $mutantAudit.Contains('prMatchesIsn')) 'F-5 돌연변이(절 제거) 문서본은 같은 검사에서 FAIL 로 판정된다'
 Assert-True ($mutantAudit.Contains('prMatchesIsn') -ne $auditSrc.Contains('prMatchesIsn')) 'F-6 정상/돌연변이 결과가 갈린다 — 귀속 규칙 검사가 무의미하지 않다'
+
+# ────────────────────────────────────────────────────────────────────────────
+# G. 조회 공급원 가드 — 보존 집합의 상태를 "조회가 실제로 볼 수 있어야" 한다 (giip 6814)
+# ────────────────────────────────────────────────────────────────────────────
+Write-Output 'G. 조회 공급원 가드 (보존 집합 ↔ 조회 상태 목록 일치 불변식)'
+
+# 왜 필요한가 (giip 6814 실측):
+#   40분 캡 분기의 보존 가드는 순수 판정만 정확했다. 그 판정에 들어가는 값은
+#   run-gissue-claude.ps1 4292행 → Get-GissueIssueByIsn( lib/only-isn.ps1 ) 의 조회 Row.Status 다.
+#   그런데 그 조회가 `--status 'PENDING,...,DONE'` 로 **CANCELLED/CLOSED 를 제외한 상태 목록**을 물었다.
+#   → CANCELLED/CLOSED 이슈는 조회 Row=null → fail-open → **READY 로 되돌려진다**.
+#   즉 A-3/A-9 가 "CANCELLED/CLOSED 는 보존한다" 고 PASS 하면서, 실제로는 그 상태가 가드에 닿지 않았다
+#   — 거짓 PASS 구조(rule 42: 항상 PASS 하는 검사는 통과와 구분되지 않는다).
+# 불변식: **보존 집합의 모든 값이 조회 상태 목록에 포함돼야 한다.**
+$OnlyIsnLibPs1 = Join-Path $RepoRoot 'scripts\gissue\lib\only-isn.ps1'
+. $OnlyIsnLibPs1
+
+$preserveSet = @($GissueTimeboxPreserveStatuses | ForEach-Object { "$_".Trim().ToUpperInvariant() })
+$lookupSet = @(Get-GissueIssueLookupStatuses | ForEach-Object { "$_".Trim().ToUpperInvariant() })
+
+Assert-True (($preserveSet | Sort-Object) -join ',' -eq 'CANCELLED,CLOSED,DONE') 'G-1 보존 집합이 DONE/CANCELLED/CLOSED 3종이다'
+Assert-True (@($preserveSet | Where-Object { $lookupSet -notcontains $_ }).Count -eq 0) 'G-2 보존 집합의 모든 값이 조회 상태 목록에 포함된다 (없으면 fail-open 으로 READY 복귀)'
+Assert-True ($lookupSet -contains 'DONE') 'G-3 조회 상태 목록이 DONE 을 포함한다 (기존 동작 유지)'
+Assert-True ($lookupSet -contains 'CANCELLED') 'G-4 조회 상태 목록이 CANCELLED 를 포함한다'
+Assert-True ($lookupSet -contains 'CLOSED') 'G-5 조회 상태 목록이 CLOSED 를 포함한다'
+
+# 자기 검증 — 조회 목록에서 CANCELLED 를 제거한(돌연변이) 경우 같은 검사에서 FAIL 로 판정되어야 한다.
+$mutantLookup = @($lookupSet | Where-Object { $_ -ne 'CANCELLED' })
+Assert-True (@($preserveSet | Where-Object { $mutantLookup -notcontains $_ }).Count -gt 0) 'G-6 돌연변이(조회 목록에서 CANCELLED 제거) 구현은 같은 검사에서 FAIL 로 판정된다'
+Assert-True ((@($preserveSet | Where-Object { $lookupSet -notcontains $_ }).Count -eq 0) -ne (@($preserveSet | Where-Object { $mutantLookup -notcontains $_ }).Count -eq 0)) 'G-7 정상/돌연변이 결과가 갈린다 — 조회 공급원 검사가 무의미하지 않다'
 
 Write-Output ''
 Write-Output ("결과: PASS {0}건 / FAIL {1}건" -f $script:Pass, $script:Fail)
