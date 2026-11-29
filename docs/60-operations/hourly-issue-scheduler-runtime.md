@@ -33,6 +33,8 @@
    `## 완료조건` 에 ` ```verify ` 블록). 같은 원본의 미해결 서브/후속 이슈가 이미 있으면 새로 만들지 않는다(rule 69-4). 기존 서브 이슈 조회가
    실패하면 중복 등록 위험이 있으므로 분할을 보류한다(fail-closed). 나눌 수 없으면 사유 코멘트(`[OVERTIME-NOSPLIT]`) 후 **READY 로 복귀**하고 DONE 하지 않는다.
    **단, 원본이 이미 종결 상태(DONE/CANCELLED/CLOSED)면 READY 로 하향하지 않고** 상태를 그대로 유지한 채 `[OVERTIME-NOSPLIT-KEEP]` 사유 코멘트만 남긴다(`FinalStatus=DONE(preserved)`) — giip 5291 / giip 6739.
+   **같은 규칙이 40분 캡(timebox) 분기에도 적용된다** — 아래 §13-5-2 참조(giip 6739). 두 분기는 같은 순수 판정 함수(`scripts/gissue/lib/timebox-status-guard.ps1`)를 공유하며,
+   이식본 규칙 문서는 `lowyworkenv/.agent/rules/84_overtime_run_split_rule.md` §2 다(양방향 링크 — giip 2440 선례: 한쪽만 고쳐지는 사고 방지).
    **잔여 작업 항목의 인식 범위** (giip 5200 C5 잔여 · giip 6431 반영): 분할 단위는 원본 본문에서 아래 3종으로 추출한다 —
    ① `## 완료조건` 절의 **미체크 체크박스**(`- [ ]`)만(기존 동작 유지 — 그 절의 서술형 불릿·번호목록은 "무엇을 검증하는지" 설명이지 잔여 작업이 아니다),
    ② **잔여 작업 절**(제목에 남은/잔여/미완료/미처리/미해결/해야 할/할 일/구현 대상/남겨진/후속 작업/다음 작업/TODO 가 match 되는 절)의
@@ -132,6 +134,24 @@ giip 4429 의 "한계(알려진 미해결)" 3건을 각각 독립 PR 로 해소�
 
 **사용자 화면에서 보이는 것**: 이슈 코멘트에 `[TIMEBOX-DONE-PRESERVED]` 가 붙고, 이슈 상태는 원래 상태(DONE 등) 그대로다.
 (그 전에는 `[TIMEBOX]` 코멘트와 함께 상태가 READY 로 되돌아가 있었다.)
+
+**같은 규칙의 다른 분기·다른 레포 — 양방향 링크 (giip 6739 · giip 6762)**: 위 규칙은 **40분 캡 분기**의 것이고,
+**2시간 초과 NOSPLIT 분기**(위 §13-5 규칙 2)도 **같은 "종결 상태를 READY 로 하향시키지 않는다" 규칙**을 갖는다.
+두 분기·두 레포에 같은 규칙이 흩어져 **한쪽만 고쳐지는 사고**(giip 2440 선례)를 막기 위해 상호 참조한다.
+
+| 방향 | 위치 | 상호 링크 |
+| --- | --- | --- |
+| 정본 → 이식본 | 이 문서(정본 `giip-fde-agent`) §13-5 규칙 2 · §13-5-2 | 이식본 규칙 문서 `lowyworkenv/.agent/rules/84_overtime_run_split_rule.md` §2 |
+| 이식본 → 정본 | 이식본 규칙 문서 `lowyworkenv/.agent/rules/84_overtime_run_split_rule.md` §2 | 이 문서 §13-5 규칙 2 · §13-5-2 |
+
+- **판정 로직은 한 벌이다**: 두 분기·두 레포 모두 `scripts/gissue/lib/timebox-status-guard.ps1` 의
+  `Test-GissueTimeboxPreserveStatus` / `Get-GissueTimeboxStatusDecision` / `Format-GissueTimeboxPreservedComment` 를 쓴다.
+  **심볼 이름과 마커(`[TIMEBOX-DONE-PRESERVED]`)는 양쪽에서 동일**하게 유지한다 — 이름이 어긋나면 한쪽만 고쳐진다.
+- **알려진 지식**: [.agent/k_layer/notes/KNOW-060_timebox_cap_branch_must_not_downgrade_a_terminal_status_to_ready.md](../../.agent/k_layer/notes/KNOW-060_timebox_cap_branch_must_not_downgrade_a_terminal_status_to_ready.md)
+  (판정 입력 함정·종결 상태 3종·fail-open·정적 검사의 탐욕적 통과 배제).
+- **주의 — 한쪽만 고쳐지지 않으려면**: 이 규칙을 바꾸는 PR 은 **두 분기**(40분 캡 · 2시간 초과 NOSPLIT) 양쪽의
+  배선을 함께 확인하고, 회귀 테스트(`scripts/gissue/tests/test-timebox-guard.ps1` · `scripts/gissue/tests/test-overtime-split.ps1`)를
+  함께 돌린다. 판정 함수를 분기별로 따로 만들면 그때부터 한쪽만 고쳐지는 구조가 된다.
 
 ## 16) 처리 무소식 알람 — 처리 로그 신선도 점검 (giip 4411)
 

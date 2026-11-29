@@ -131,6 +131,35 @@ Assert-True ($otSrc.Contains('timebox-status-guard.ps1')) 'C-17 NOSPLIT 경로�
 Assert-True ($otSrc.Contains('$alreadyDone')) 'C-18 NOSPLIT 경로에 $alreadyDone 분기가 있다'
 
 # ────────────────────────────────────────────────────────────────────────────
+# E. 규칙 문서 양방향 링크 가드 — 두 분기·두 레포에 흩어진 같은 규칙이 서로를 모르는 사고 방지
+# ────────────────────────────────────────────────────────────────────────────
+Write-Output 'E. 규칙 문서 양방향 링크 (giip 2440 한쪽만 고쳐지는 사고 방지)'
+
+# 왜 필요한가: 같은 "종결 상태를 READY 로 하향시키지 않는다" 규칙이 **40분 캡 분기**와
+#   **2시간 초과 NOSPLIT 분기** 양쪽에 있고, 각 규칙 문서가 서로를 참조하지 않으면
+#   한쪽만 고쳐지는 구조가 된다(giip 2440 선례). 문서 링크는 사람이 안 읽으면 조용히 사라지므로
+#   **링크 유실을 회귀 테스트로 고정**한다 — 링크가 없으면 이 검사가 FAIL 한다.
+$RuntimeDocPs1 = Join-Path $RepoRoot 'docs\60-operations\hourly-issue-scheduler-runtime.md'
+$Know060Ps1 = Join-Path $RepoRoot '.agent\k_layer\notes\KNOW-060_timebox_cap_branch_must_not_downgrade_a_terminal_status_to_ready.md'
+$runtimeSrc = [System.IO.File]::ReadAllText($RuntimeDocPs1, [System.Text.Encoding]::UTF8)
+$knowSrc = [System.IO.File]::ReadAllText($Know060Ps1, [System.Text.Encoding]::UTF8)
+
+# 정본 규칙 문서: NOSPLIT 규칙(§13-5 규칙 2)이 40분 캡 규칙(§13-5-2)을, 40분 캡 규칙이 이식본 규칙 파일을 가리킨다.
+Assert-True ($runtimeSrc.Contains('§13-5-2')) 'E-1 정본 규칙 문서의 NOSPLIT 규칙이 40분 캡 분기 절(§13-5-2)을 가리킨다'
+Assert-True ($runtimeSrc.Contains('84_overtime_run_split_rule.md')) 'E-2 정본 규칙 문서가 이식본 규칙 파일 경로(84_overtime_run_split_rule.md)를 가리킨다'
+Assert-True ($runtimeSrc.Contains('timebox-status-guard.ps1')) 'E-3 정본 규칙 문서가 공용 순수 판정 lib(timebox-status-guard.ps1)을 가리킨다'
+
+# k-layer 노트: 양방향 링크의 위치와 같은 심볼·마커 유지를 기록한다(노트가 정본이다).
+Assert-True ($knowSrc.Contains('84_overtime_run_split_rule.md')) 'E-4 KNOW-060 가 이식본 규칙 파일 경로를 가리킨다'
+Assert-True ($knowSrc.Contains('timebox-status-guard.ps1')) 'E-5 KNOW-060 가 공용 순수 판정 lib 을 가리킨다'
+Assert-True ($knowSrc.Contains('40분 캡') -and $knowSrc.Contains('NOSPLIT')) 'E-6 KNOW-060 가 두 분기(NOSPLIT · 40분 캡)를 함께 기록한다'
+
+# 자기 검증 — 링크가 사라진(돌연변이) 문서본은 같은 검사에서 FAIL 로 판정되어야 한다.
+$mutantRuntime = $runtimeSrc -replace '84_overtime_run_split_rule\.md', 'REMOVED-RULE-LINK'
+Assert-True (-not $mutantRuntime.Contains('84_overtime_run_split_rule.md')) 'E-7 돌연변이(링크 제거) 문서본은 같은 검사에서 FAIL 로 판정된다'
+Assert-True ($mutantRuntime.Contains('84_overtime_run_split_rule.md') -ne $runtimeSrc.Contains('84_overtime_run_split_rule.md')) 'E-8 정상/돌연변이 결과가 갈린다 — 링크 유실 검사가 무의미하지 않다'
+
+# ────────────────────────────────────────────────────────────────────────────
 # D. 자기 검증 — 이 검사가 실제로 FAIL 을 감지하는가 (rule 42)
 # ────────────────────────────────────────────────────────────────────────────
 Write-Output 'D. 자기 검증 (검사기가 FAIL 을 잡는지)'
@@ -140,6 +169,29 @@ $mutantDecision = @{ Preserve = $false; Status = 'DONE'; Reason = '돌연변이'
 Assert-True (-not [bool]$mutantDecision.Preserve) 'D-1 돌연변이 구현(항상 READY 복귀)은 같은 검사에서 FAIL 로 판정된다'
 Assert-True ([bool](Get-GissueTimeboxStatusDecision -CurrentStatus 'DONE').Preserve) 'D-2 정상 구현은 같은 검사에서 PASS 로 판정된다'
 Assert-True ([bool]$mutantDecision.Preserve -ne [bool](Get-GissueTimeboxStatusDecision -CurrentStatus 'DONE').Preserve) 'D-3 정상/돌연변이 결과가 갈린다 — 검사가 무의미하지 않다'
+
+# ────────────────────────────────────────────────────────────────────────────
+# F. 캐리어오버 이슈의 PR 귀속 규칙 가드 — 후속 이슈가 "대응 PR 없음" 으로 되돌려지지 않게
+# ────────────────────────────────────────────────────────────────────────────
+Write-Output 'F. 캐리어오버 이슈의 PR 귀속 규칙 (giip 2440/4840 구조 재발 방지)'
+
+# 왜 필요한가: 40분 캡 분기가 만든 후속(캐리어오버) 이슈는 parent 의 PR 로 귀속되지 않는다 —
+#   PR 의 브랜치/제목이 이미 다른 이슈를 선언하면 **본문 폴백이 적용되지 않는다**(prMatchesIsn →
+#   prDeclaresIssue → false). 그래서 후속 이슈는 자기 PR 이 없으면 "대응 PR 없음" 으로 되돌려진다
+#   (실측: giip 6806/6762 — 구현 PR #593 은 머지됐는데 두 이슈 모두 PR 로 인식을 못 했다).
+# 문서 규칙은 사람이 안 읽으면 조용히 사라지므로 **그 사라짐을 회귀 테스트로 고정**한다.
+$AuditDocPs1 = Join-Path $RepoRoot 'docs\60-operations\hourly-issue-scheduler-audit.md'
+$auditSrc = [System.IO.File]::ReadAllText($AuditDocPs1, [System.Text.Encoding]::UTF8)
+
+Assert-True ($auditSrc.Contains('캐리어오버')) 'F-1 감사 문서에 캐리어오버(분해) 이슈 귀속 절이 있다'
+Assert-True ($auditSrc.Contains('prMatchesIsn')) 'F-2 감사 문서가 본문 폴백 제한 규칙(prMatchesIsn)을 인용한다'
+Assert-True ($auditSrc.Contains('대응 PR 없음')) 'F-3 감사 문서가 "대응 PR 없음" 판정을 명시한다'
+Assert-True ($auditSrc.Contains('PR URL')) 'F-4 감사 문서가 이슈 코멘트에 PR URL 을 싣는 근거를 명시한다'
+
+# 자기 검증 — 절이 사라진(돌연변이) 문서본은 같은 검사에서 FAIL 로 판정되어야 한다.
+$mutantAudit = $auditSrc -replace 'prMatchesIsn', 'REMOVED-ATTRIBUTION-RULE'
+Assert-True (-not $mutantAudit.Contains('prMatchesIsn')) 'F-5 돌연변이(절 제거) 문서본은 같은 검사에서 FAIL 로 판정된다'
+Assert-True ($mutantAudit.Contains('prMatchesIsn') -ne $auditSrc.Contains('prMatchesIsn')) 'F-6 정상/돌연변이 결과가 갈린다 — 귀속 규칙 검사가 무의미하지 않다'
 
 Write-Output ''
 Write-Output ("결과: PASS {0}건 / FAIL {1}건" -f $script:Pass, $script:Fail)
