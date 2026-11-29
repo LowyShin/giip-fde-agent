@@ -7,7 +7,7 @@ metadata:
 
 # KNOW-060 — 시간 캡 분기는 종결 상태를 READY 로 하향시키지 않는다 (giip-fde-agent 정본)
 
-> 근거: giip 6764 (이번 작업) · giip 6762 (선행) · giip 6739 (원본 결함 진단) · giip 6654 (실측 피해 사례)
+> 근거: giip 6806 (이번 작업 — 잔여 귀속·링크 정리) · giip 6764 (구현 PR #593 머지) · giip 6762 (선행 · 정본 반영 지시) · giip 6739 (원본 결함 진단) · giip 6654 (실측 피해 사례)
 > 선례: giip 5291 (2시간 초과 NOSPLIT 경로의 DONE 보존) · giip 1565 (40분 캡 도입) · giip 2440 (한쪽만 고쳐지는 사고의 구조)
 > 관련 파일: `scripts/gissue/lib/timebox-status-guard.ps1`(순수 판정) · `scripts/gissue/run-gissue-claude.ps1`(40분 캡 분기) ·
 > `scripts/gissue/lib/overtime-split.ps1`(2시간 초과 NOSPLIT 분기) · `scripts/gissue/tests/test-timebox-guard.ps1`(회귀 테스트)
@@ -44,6 +44,14 @@ metadata:
 
 - **정본은 이 레포(`giip-fde-agent`)다.** 운영 사본(lowyworkenv)은 별도 CSN 소유라 이 레포의 세션이 직접 커밋하지 않는다(rule 46) — 양방향 링크는 `docs/60-operations/hourly-issue-scheduler-runtime.md` §13-5-2 에 명시한다.
 - 반대로 **정본에 없던 가드를 이식본이 갖고 있었던 경우**(이번 NOSPLIT 경로가 그랬다)에는 **역이식(back-port)** 으로 정본에 옮긴다. 한쪽만 고쳐진 상태를 남기면 또 다른 단방향 드리프트가 된다(KNOW-036).
+- **양방향 링크의 위치(giip 6762)** — 같은 규칙이 **두 분기(40분 캡 · 2시간 초과 NOSPLIT) · 두 레포(정본 · 이식본)** 에 흩어져 한쪽만 고쳐지는 구조(giip 2440)를 막으려면, 규칙 문서가 서로를 알아야 한다:
+  | 방향 | 위치 |
+  | --- | --- |
+  | 정본 → 이식본 | `docs/60-operations/hourly-issue-scheduler-runtime.md` §13-5 규칙 2 · §13-5-2 → 이식본 규칙 `lowyworkenv/.agent/rules/84_overtime_run_split_rule.md` §2 |
+  | 이식본 → 정본 | 이식본 규칙 `lowyworkenv/.agent/rules/84_overtime_run_split_rule.md` §2 → 위 정본 두 절 + 이 노트(KNOW-060) |
+  - **심볼·마커 동일성이 링크의 본질**이다 — `Test-GissueTimeboxPreserveStatus` / `Get-GissueTimeboxStatusDecision` / `Format-GissueTimeboxPreservedComment` 와 `[TIMEBOX-DONE-PRESERVED]` 마커는 두 레포에서 이름이 같아야 한쪽만 고쳐지지 않는다.
+  - **이식본 → 정본 방향의 갱신은 이식본 CSN 세션 소관**이다(타 CSN 쓰기 금지 — rule 46). 정본 → 이식본 방향만 이 CSN 에서 건다.
+- **이 노트와 같은 판정 규칙의 귀속(PR) 쪽 문서** — `docs/60-operations/hourly-issue-scheduler-audit.md` §13-3-1 "캐리어오버(분해) 이슈는 자기 PR 을 갖는다"(giip 6806). 40분 캡 분기가 만든 후속 이슈가 parent's PR 로는 귀속되지 않는 이유(`prMatchesIsn` 의 본문 폴백 제한)와, 후속 이슈가 **자기 PR 을 내야** 한다는 규칙이 거기 있다.
 
 ## 5. 범위 밖으로 남긴 것
 
