@@ -36,7 +36,7 @@ metadata:
 - `scripts/gissue/lib/timebox-status-guard.ps1` (신규) — 순수 판정 라이브러리. 파일·DB·네트워크에 닿지 않는다. 조회는 호출부가 하고 판정만 이 파일에 둔다 → 회귀 테스트가 러너와 **같은 코드**를 닷소싱해 검증한다.
 - `scripts/gissue/run-gissue-claude.ps1` — 40분 캡 분기가 현재 상태·현재 제목을 조회(`lib/only-isn.ps1` 의 `Get-GissueIssueByIsn`)하고 종결이면 `[TIMEBOX-DONE-PRESERVED]` 사유 코멘트만 남긴다(READY 전이 없음 · 후속 등록 없음). 조회 실패·교차 CSN 응답은 fail-open.
 - `scripts/gissue/lib/overtime-split.ps1` — NOSPLIT 경로의 종결 보존 판정을 공용 순수 함수로 위임(코멘트 표식 `[OVERTIME-NOSPLIT-KEEP]` 와 `DONE(preserved)` 의미는 유지). **정본에만 있던 결함**이 이식본의 가드로 메워진다.
-- `scripts/gissue/tests/test-timebox-guard.ps1` (신규) — 순수판정 17 · 코멘트형식 5 · 러너배선 18 · 자기검증 3 · 규칙 문서 양방향 링크 8 · 캐리어오버 PR 귀속 규칙 6 = **PASS 57 / FAIL 0**. 자기검증 절은 돌연변이 구현·문서본이 같은 검사에서 FAIL 로 잡히는지 확인해 거짓 PASS 를 배제한다.
+- `scripts/gissue/tests/test-timebox-guard.ps1` (신규) — 순수판정 17 · 코멘트형식 5 · 러너배선 18 · 자기검증 3 · 규칙 문서 양방향 링크 8 · 캐리어오버 PR 귀속 규칙 6 · 조회 공급원 불변식 7 = **PASS 64 / FAIL 0**. 자기검증 절은 돌연변이 구현·문서본이 같은 검사에서 FAIL 로 잡히는지 확인해 거짓 PASS 를 배제한다.
 - `scripts/gissue/tests/test-overtime-split.ps1` — NOSPLIT 경로의 DONE 보존 회귀 케이스(Shadow 모드 쓰기 0건 포함).
 - `scripts/gissue/run-repo-gates.ps1` — ps1 테스트 기대값 67 → 68.
 
@@ -53,7 +53,24 @@ metadata:
   - **이식본 → 정본 방향의 갱신은 이식본 CSN 세션 소관**이다(타 CSN 쓰기 금지 — rule 46). 정본 → 이식본 방향만 이 CSN 에서 건다.
 - **이 노트와 같은 판정 규칙의 귀속(PR) 쪽 문서** — `docs/60-operations/hourly-issue-scheduler-audit.md` §13-3-1 "캐리어오버(분해) 이슈는 자기 PR 을 갖는다"(giip 6806). 40분 캡 분기가 만든 후속 이슈가 parent's PR 로는 귀속되지 않는 이유(`prMatchesIsn` 의 본문 폴백 제한)와, 후속 이슈가 **자기 PR 을 내야** 한다는 규칙이 거기 있다.
 
-## 5. 범위 밖으로 남긴 것
+## 5. 잔여 결함 — "판정은 맞는데 판정 입력이 그 상태를 못 본다" (giip 6814)
+
+- **사실**: 40분 캡 분기의 보존 가드는 **순수 판정만 정확**했다. 판정에 들어가는 값은
+  `run-gissue-claude.ps1` 4292행 → `Get-GissueIssueByIsn`( `lib/only-isn.ps1` ) 의 조회 `Row.Status` 다.
+  그런데 그 조회의 상태 목록이 `PENDING,READY,IN_PROGRESS,REVIEW,TESTED,NEEDS_DECISION,DONE` 로
+  **`CANCELLED`/`CLOSED` 를 담고 있지 않았다** → 그 상태의 이슈는 조회 `Row=null` → **fail-open** →
+  **READY 로 되돌려졌다**. 즉 §2-3 이 "보호한다"고 선언한 종결 상태 3종 중 **2종이 실제로는 보호되지 않았다**.
+- **왜 못 봤나**: 회귀 테스트가 **순수 판정**(A-3 CANCELLED · A-9 CLOSED)만 검증하고,
+  **판정 입력(조회)이 그 상태를 실제로 볼 수 있는지**는 검증하지 않았다 — rule 42(항상 PASS 하는 검사는
+  통과와 구분되지 않는다)의 전형적인 형태. "코드는 보호한다"고 읽히지만 실효가 없는 구조였다.
+- **조치**: `lib/only-isn.ps1` 에 조회 상태 목록 단일 출처 `Get-GissueIssueLookupStatuses` 를 세우고
+  `CANCELLED`/`CLOSED` 를 포함시켰다. **불변식(보존 집합 ⊆ 조회 목록)** 을 `tests/test-timebox-guard.ps1`
+  G 절(7건, 돌연변이 자기검증 포함)로 고정했다.
+- **교훈 (교훈 목록에 추가)**: **"보호한다"고 선언한 상태마다, 그 상태를 실제로 관측할 수 있는 통로가
+  있는지도 함께 고정한다.** 순수 판정 테스트만 통과한 가드는 "적용되지만 아무 효과가 없는" 가드다.
+  판정 입력의 **관측 가능성**이 없으면 fail-open 은 그 상태를 그대로 통과시킨다.
+
+## 6. 범위 밖으로 남긴 것
 
 - 실제 40분 캡 초과를 만들어 내는 **종단 재현**은 하지 않았다 — 운영 환경에 부담이 된다. 판정 경로만 회귀 테스트로 고정한다.
 - **운영 이식본 반영은 별도 세션 소관**이다(타 CSN 쓰기 금지). 정본 PR 이 머지된 뒤 이식이 필요하다는 사실은 §13-5-2 에 기록돼 있다.
