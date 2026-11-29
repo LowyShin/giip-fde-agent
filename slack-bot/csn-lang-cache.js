@@ -14,12 +14,19 @@
  *    fire-and-forget 으로 호출하면 된다. 동일 csn 에 대한 동시 중복 호출은 inflight 맵으로 합친다.
  *  - giipdb SP(pApiCorpLangGetbySk) 가 현재 admin SK 게이트라 테넌트 SK 로는 403 이 날 수 있음
  *    (giip-api.js#corpLangGet 주석 참고) — 이 경우도 실패로 캐시(짧은 TTL)해 매 호출마다 재시도하지
- *    않는다.
+ *    않는다. (이 실패 캐시는 **인메모리에만** 두고 파일에는 남기지 않는다 — 아래 #1968 규칙 참조)
  *  - giip #1968: 프로세스 재시작 시 인메모리 캐시가 날아가 매번 재조회(및 폴백 침묵기간)가 반복되는 문제를
  *    막기 위해 write-through 로 .csn-lang-cache.env(dotenv 형식, git-ignored)에도 기록한다. 모듈 로드 시
  *    이 파일을 읽어 캐시를 미리 채우되, TTL 판정은 기존과 동일하게 fetchedAt 기준으로 계속 이뤄진다
  *    (만료된 항목은 그냥 미스로 취급되어 다음 prefetch 호출 때 자연스럽게 갱신됨). 이 파일 IO 역시
  *    절대 throw 하지 않는다 — 실패 시 로그만 남기고 인메모리 동작으로 계속 진행한다.
+ *  - giip #6766 (원본 giip #1968 의 40분 캡 초과 캐리오버): 환경파일에는 **성공한 조회만** 남긴다.
+ *    실패(403 등)나 언어코드 미상(미시)을 파일에 쓰면 (1) 파일에 있던 '마지막으로 알려진 언어'가
+ *    빈 값으로 덮여 사라지고, (2) 재시작 직후 그 실패 기록이 그대로 재적용되어 재조회를 1분간
+ *    막는다 — 재시작은 오히려 재시도하기 좋은 타이밍인데 그때 실패를 재적용하는 것은 역효과다.
+ *    실패는 인메모리 짧은 TTL 캐시로만 다룬다. 또 저장된 타임스탬프가 숫자가 아니면 **만료**로
+ *    취급한다(숫자가 아닌 값을 그대로 쓰면 TTL 비교가 항상 거짓이 되어 낡은 언어가 영구히 갱신되지
+ *    않는 상태가 된다).
  */
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +66,11 @@ function _loadFromFile() {
       if (m) { langByCsn.set(Number(m[1]), val === '' ? null : val); continue; }
     }
     for (const [n, code] of langByCsn) {
-      const fetchedAt = atByCsn.has(n) ? atByCsn.get(n) : 0; // AT 없으면 0(=이미 만료 취급)
+      // AT 값이 없거나 숫자가 아니면(NaN) 0(=이미 만료)으로 취급한다.
+      // NaN 을 그대로 쓰면 readCache 의 `Date.now() - NaN >= ttl` 가 항상 거짓이 되어
+      // 낡은 언어가 TTL 만료 없이 영구히 서고 갱신 시도 자체가 사라진다(giip #6766).
+      const at = atByCsn.get(n);
+      const fetchedAt = Number.isFinite(at) && at > 0 ? at : 0;
       cache.set(n, { code, fetchedAt });
     }
     if (process.env.CSN_LANG_CACHE_DEBUG) {
@@ -78,7 +89,10 @@ function _persistToFile() {
   try {
     const lines = [];
     for (const [n, e] of cache) {
-      lines.push(`CSN_${n}_LANG=${e.code == null ? '' : e.code}`);
+      // 실패/미상 항목은 파일에 남기지 않는다 — 성공만 남겨야 '마지막으로 알려진 언어'가
+      // 조회 실패로 지워지지 않는다(giip #6766).
+      if (!e || e.code == null || e.code === '') continue;
+      lines.push(`CSN_${n}_LANG=${e.code}`);
       lines.push(`CSN_${n}_LANG_AT=${e.fetchedAt}`);
     }
     fs.writeFileSync(CACHE_FILE, lines.length ? lines.join('\n') + '\n' : '', 'utf8');
@@ -137,10 +151,10 @@ async function prefetch(account, csn) {
       const res = await giip.corpLangGet(account, n);
       const code = res && res.ok ? normalizeLangCode(res.cLang) : null;
       cache.set(n, { code, fetchedAt: Date.now() });
-      _persistToFile();
+      // 환경파일에는 성공만 남긴다(giip #6766). 실패/미상은 인메모리 짧은 TTL 캐시로만 다룬다.
+      if (code) _persistToFile();
     } catch (e) {
       cache.set(n, { code: null, fetchedAt: Date.now() });
-      _persistToFile();
       console.error(`[csn-lang-cache] csn=${n} clang 조회 실패(폴백 유지): ${e && e.message}`);
     } finally {
       inflight.delete(n);
