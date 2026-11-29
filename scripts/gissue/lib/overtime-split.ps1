@@ -34,6 +34,16 @@
 #
 # 이 파일은 자기완결적이다(러너의 다른 함수를 부르지 않는다). 테스트 가능하도록 현재 시각·프로세스 시작
 # 시각·설정은 전부 인자로 받는다. PowerShell 5.1 호환.
+#   (예외 1건) [giip 6739] "종결 상태 보존" 판정만 같은 폴더의 순수 라이브러리
+#   lib/timebox-status-guard.ps1 를 닷소싱해 쓴다 — 40분 캡 분기와 2시간 초과 NOSPLIT 분기가 **같은 판정**을
+#   써야 한쪽만 고쳐지는 드리프트(giip 2440 선례)가 생기지 않는다. 그 라이브러리도 순수 함수만 둔다.
+
+# [giip 6739] 공용 순수 판정 라이브러리(종결 상태면 READY 로 되돌리지 않는다).
+#   경로만 넘기고 닷소싱한다(본문 인라인 금지 — 러너와 회귀 테스트가 같은 코드를 써야 한다).
+$script:GissueTimeboxStatusGuardFile = Join-Path (Split-Path -Parent $PSCommandPath) 'timebox-status-guard.ps1'
+if (Test-Path -LiteralPath $script:GissueTimeboxStatusGuardFile) {
+    . $script:GissueTimeboxStatusGuardFile
+}
 
 $script:GissueOvertimeDefaultRunDeadlineMin = 105
 $script:GissueOvertimeDefaultIssueMin = 105
@@ -489,6 +499,20 @@ function Format-GissueNoSplitComment($Isn, [string]$Reason, $Settings) {
     $sb.ToString().TrimEnd()
 }
 
+# 규칙 4 보강(giip 5291 · giip 6739): 분할 불가인데 원본이 이미 종결 상태(DONE 등)이면 READY 로 하향시키지 않고 이 코멘트만 남긴다.
+#   DONE 은 세션이 완료 증거(머지된 PR·verify PASS)를 근거로 올린 종결 상태이므로, NOSPLIT 경로가 현재
+#   상태를 보지 않고 READY 로 덮어쓰면 이미 완료한 이슈를 되돌리는 완료 위조성 하향이 된다(giip 5248 실측).
+function Format-GissueNoSplitKeepComment($Isn, [string]$Reason, $Status) {
+    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("[OVERTIME-NOSPLIT-KEEP] (판단 시각: $ts)")
+    [void]$sb.AppendLine("상태: $Status(유지) / 로드한 역할: 없음 (스케줄러 스크립트가 LLM 없이 남기는 자동 코멘트)")
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine("처리 실행이 자기 마감시각을 넘겨 종료했고 서브 이슈로 분할하지 못했습니다: $Reason")
+    [void]$sb.AppendLine("그러나 이 이슈는 이미 **$Status** 상태입니다 — 세션이 완료 증거를 근거로 올린 종결 상태이므로, 2시간 초과 처리가 이를 READY 로 되돌리지 않습니다(giip 5291: NOSPLIT 경로의 완료 위조성 하향 방지). 상태를 그대로 유지합니다.")
+    $sb.ToString().TrimEnd()
+}
+
 # 오케스트레이션. 쓰기는 전부 $Ports 를 통한다. Ports(스크립트블록):
 #   Log($msg)  FindOpenChildren($originIsn)->rows  PostComment($isn,$body)->bool  RegisterChild($title,$content)->isn|$null
 #   StopJob()  ListLocks()->records  RemoveLocks($targets)  SetStatus($isn,$status,$reason)->bool
@@ -613,18 +637,37 @@ function Invoke-GissueOvertimeSplit($Ctx, [string]$Mode, $Ports) {
             if ($registerFailed -gt 0) { $splitReason = "서브 이슈 $registerFailed 건 등록 실패 — 일부만 등록돼 DONE 으로 올리지 않는다" }
             elseif ($childIsns.Count -eq 0) { $splitReason = '등록된 서브 이슈가 없다' }
         }
-        $noSplitBody = Format-GissueNoSplitComment $isn $splitReason $Ctx.Settings
-        if ($live) {
-            & $step 'nosplit-comment'; $res.WriteCalls++
-            try { [void](& $Ports.PostComment $isn $noSplitBody) } catch { [void]$res.Errors.Add("nosplit-comment: $($_.Exception.Message)") }
-            & $step 'set-status:READY'; $res.WriteCalls++
-            $ok = $false
-            try { $ok = [bool](& $Ports.SetStatus $isn 'READY' "2시간 초과 실행 — 분할 불가/불완전($splitReason), DONE 하지 않고 READY 복귀 (giip 4429)") } catch { [void]$res.Errors.Add("set-status: $($_.Exception.Message)") }
-            $res.FinalStatus = if ($ok) { 'READY' } else { 'NONE' }
+        # giip 5291 (giip 6739 정본 이식): 분할 불가 경로가 원본의 현재 상태를 보지 않고 무조건 READY 로 덮어써,
+        #   이미 세션이 완료 증거(머지된 PR·verify PASS)로 DONE 올린 이슈를 되돌리던 결함(giip 5248 실측).
+        #   $Ctx.Status 는 Invoke-GissueOvertimeGuard 가 LoadIssue 로 읽어 넣은 현재 상태다 — 종결 상태면 하향시키지 않는다.
+        #   판정 함수는 40분 캡 분기와 같은 순수 라이브러리(lib/timebox-status-guard.ps1)를 쓴다.
+        $alreadyDone = (Test-GissueTimeboxPreserveStatus -CurrentStatus "$($Ctx.Status)")
+        if ($alreadyDone) {
+            $keepBody = Format-GissueNoSplitKeepComment $isn $splitReason $Ctx.Status
+            if ($live) {
+                & $step 'nosplit-keep-comment'; $res.WriteCalls++
+                try { [void](& $Ports.PostComment $isn $keepBody) } catch { [void]$res.Errors.Add("nosplit-keep-comment: $($_.Exception.Message)") }
+                & $log "분할 불가지만 원본이 이미 종결 상태($Ctx.Status) — READY 로 하향하지 않고 상태 유지 (giip 5291): $splitReason"
+                $res.FinalStatus = 'DONE(preserved)'
+            } else {
+                & $step 'would:nosplit-keep-comment'
+                & $log "would: 분할 불가지만 원본이 이미 종결 상태($Ctx.Status) — 상태 유지(READY 하향 안 함) — $splitReason"
+                $res.FinalStatus = 'DONE(preserved,would)'
+            }
         } else {
-            & $step 'would:nosplit-comment'; & $step 'would:set-status:READY'
-            & $log "would: 분할 불가 사유 코멘트 후 READY 복귀 (DONE 안 함) — $splitReason"
-            $res.FinalStatus = 'READY(would)'
+            $noSplitBody = Format-GissueNoSplitComment $isn $splitReason $Ctx.Settings
+            if ($live) {
+                & $step 'nosplit-comment'; $res.WriteCalls++
+                try { [void](& $Ports.PostComment $isn $noSplitBody) } catch { [void]$res.Errors.Add("nosplit-comment: $($_.Exception.Message)") }
+                & $step 'set-status:READY'; $res.WriteCalls++
+                $ok = $false
+                try { $ok = [bool](& $Ports.SetStatus $isn 'READY' "2시간 초과 실행 — 분할 불가/불완전($splitReason), DONE 하지 않고 READY 복귀 (giip 4429)") } catch { [void]$res.Errors.Add("set-status: $($_.Exception.Message)") }
+                $res.FinalStatus = if ($ok) { 'READY' } else { 'NONE' }
+            } else {
+                & $step 'would:nosplit-comment'; & $step 'would:set-status:READY'
+                & $log "would: 분할 불가 사유 코멘트 후 READY 복귀 (DONE 안 함) — $splitReason"
+                $res.FinalStatus = 'READY(would)'
+            }
         }
     }
     return $res

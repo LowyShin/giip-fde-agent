@@ -13,6 +13,9 @@
 # 실행: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/tests/test-overtime-split.ps1
 
 $ErrorActionPreference = 'Stop'
+# 이 PC 의 콘솔 기본 코드페이지(cp932) 로는 한글 출력이 '?' 로 뭉개진다 — 출력만 UTF-8 로 고정한다
+# (판정 로직은 문자열 비교라 영향이 없다. KNOW-005 · giip #2429).
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
 $gissueDir = Split-Path -Parent $PSScriptRoot
 . (Join-Path $gissueDir 'lib/overtime-split.ps1')
 . (Join-Path $gissueDir 'gissue-audit-lib.ps1')
@@ -85,7 +88,7 @@ function New-FakePorts($opts) {
         PostComment = {
             param($isn, $body)
             if ($script:FakeOpts.ThrowOnWrite) { throw 'WRITE-IN-SHADOW' }
-            $kind = if ($body -match '^\[OVERTIME-REPORT\]') { 'cause' } elseif ($body -match '^\[SPLIT-CLOSE\]') { 'close' } elseif ($body -match '^\[OVERTIME-NOSPLIT\]') { 'nosplit' } else { 'other' }
+            $kind = if ($body -match '^\[OVERTIME-REPORT\]') { 'cause' } elseif ($body -match '^\[SPLIT-CLOSE\]') { 'close' } elseif ($body -match '^\[OVERTIME-NOSPLIT-KEEP\]') { 'nosplit-keep' } elseif ($body -match '^\[OVERTIME-NOSPLIT\]') { 'nosplit' } else { 'other' }
             [void]$script:FakeCalls.Add("write:comment:$kind")
             if ($kind -eq 'cause') { return $script:FakeOpts.CauseOk }
             if ($kind -eq 'close') { return $script:FakeOpts.CloseOk }
@@ -177,6 +180,26 @@ Assert (-not ($w | Where-Object { $_ -like 'write:register-child*' })) '분할 �
 Assert (($w -contains 'write:set-status:READY') -and ($w -contains 'write:comment:nosplit')) '분할 불가 -> 사유 코멘트 + READY 복귀(TIMEBOX 관례)'
 Assert (($w -contains 'write:stop-job') -and ($w -contains 'write:remove-locks:0')) '분할 불가여도 종료·정리는 수행'
 Assert ($g.Result.FinalStatus -eq 'READY' -and -not $g.Result.Splittable) '결과: READY / 분할 불가'
+
+Write-Host '[G-2] (3c) 분할 불가 + 원본이 이미 종결 상태(DONE)면 READY 로 하향하지 않는다 (giip 5291 / giip 6739)'
+#   분할 불가 경로가 원본의 현재 상태를 보지 않고 무조건 READY 로 덮어써, 이미 세션이 완료 증거로 DONE 올린
+#   이슈를 되돌리던 결함(giip 5248 실측)의 회귀 가드 — 상태를 유지한 채 사유 코멘트만 남긴다.
+$baseDone = New-Base $jobOut 106
+$baseDone.LoadIssue = { param($isn) [pscustomobject]@{ Title = 'T'; Status = 'DONE'; Content = "## 완료조건`n- [x] 전부 끝남`n"; Comments = @() } }
+$fp = New-FakePorts @{}
+$g = Invoke-GissueOvertimeGuard $baseDone 'Live' $fp.Ports
+$w = Get-Writes $fp.Calls
+Assert (-not ($w -contains 'write:set-status:READY')) '원본이 DONE 이면 READY 로 하향하지 않는다'
+Assert (-not ($w -contains 'write:set-status:DONE')) '원본이 DONE 이면 DONE 을 새로 올리지 않는다(상태 유지)'
+Assert ($w -contains 'write:comment:nosplit-keep') '원본이 DONE 이면 상태 유지 사유 코멘트를 남긴다'
+Assert (-not ($w | Where-Object { $_ -like 'write:register-child*' })) '원본이 DONE 이면 서브 이슈 등록 0건'
+Assert (($w -contains 'write:stop-job') -and ($w -contains 'write:remove-locks:0')) '원본이 DONE 여도 종료·정리는 수행'
+Assert ($g.Result.FinalStatus -eq 'DONE(preserved)') '결과: DONE(preserved) — READY 가 아니다'
+# Shadow 모드에서도 같은 판정(쓰기 0건).
+$fp = New-FakePorts @{}
+$gShadow = Invoke-GissueOvertimeGuard $baseDone 'Shadow' $fp.Ports
+Assert ($gShadow.Result.FinalStatus -eq 'DONE(preserved,would)') 'Shadow: DONE(preserved,would)'
+Assert ((Get-Writes $fp.Calls).Count -eq 0) 'Shadow: 쓰기 0건'
 
 Write-Host '[H] (3b) 원인 코멘트 실패 / 일부 등록 실패 / 종결 코멘트 실패 -> DONE 안 함'
 $fp = New-FakePorts @{ CauseOk = $false }

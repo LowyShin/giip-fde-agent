@@ -340,6 +340,7 @@ GitHub에서 머지했지만, 그 PR을 병합한 세션이 로컬 `lowyworkenv`
 - 원본 운영 인스턴스 제어법(이 PC 전용): `lowyworkenv/scripts/gissue/SCHEDULER_CONTROL.md`
 
 - 스케줄러 사양서 분리 파일 5종 (절 번호는 본문과 동일): 정비 `./hourly-issue-scheduler-maintenance.md` · 등록/배포 `./hourly-issue-scheduler-registration.md` · 감사/판정 `./hourly-issue-scheduler-audit.md` · 실행/감시 `./hourly-issue-scheduler-runtime.md` · 가드/로딩 `./hourly-issue-scheduler-guards.md`
+- **시간 캡 강제 정리 — 종결 상태(DONE 등)는 READY 로 되돌리지 않는다**: `./hourly-issue-scheduler-runtime.md` §13-5-2 (giip 6739)
 
 ## 15) 보조 시간별 스케줄러 (giip #2645)
 
