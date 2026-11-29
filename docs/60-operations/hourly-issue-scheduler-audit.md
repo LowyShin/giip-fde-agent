@@ -465,8 +465,18 @@ PR 의 브랜치·제목이 이미 다른 이슈를 선언하고 있으면, 본�
 (giip 4840 — 본문 인용은 참조이지 판정 대상이 아니다).
 
 **실측 (giip 6806)**: PR #593 의 head 브랜치는 `fix/giip-6739-timebox-done-preserve`, 제목은
-`... (giip 6764/#6739)` 였다 → `findIssuePrsInRepo(repo, 6762)` 결과 `how=none, count=0`.
-**parent(6762)·후속(6806) 이슈가 모두 "대응 PR 없음" 으로 남는 구조**였다 — 구현 PR 은 머지됐는데
+`... (giip 6764/#6739)` 였다. **결정적 재현**(순수 함수 `prMatchesIsn` · 재현 가능):
+
+```
+prDeclaresIssue(pr593) = true
+prMatchesIsn(pr593, 6762) = false   ← 본문에 6762 의 URL 이 있어도 귀속 안 됨
+prMatchesIsn(pr593, 6806) = false
+prMatchesIsn(pr593, 6764) = true    ← 선언한 이슈만 귀속
+prMatchesIsn(pr593, 6739) = true
+```
+
+같은 session 이 API 경로(`findIssuePrsInRepo(repo, 6762)` → `how=none, count=0`)로도 동일하게 측정했다.
+⇒ **parent(6762)·후속(6806) 이슈가 모두 "대응 PR 없음" 으로 남는 구조**였다 — 구현 PR 은 머지됐는데
 감사가 그 PR 을 못 찾는다.
 
 **규칙**:
