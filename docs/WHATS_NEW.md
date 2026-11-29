@@ -6,9 +6,12 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-11-29**
+**기준일 (as of): 2026-11-30**
 
 ---
+
+## 2026-11-30
+- **정본 게이트의 코퍼스 안쪽 미커밋 잔재가 CI 를 적색으로 만들면서 정작 자기 테스트는 검증되지 않았다 — 배포 대조 회귀 테스트를 커밋하고 기대 건수를 12 로 재기준 (giip 6844 · 원본 giip 6804/6812/6822)** — 게이트 단계 3 은 **추적 집합이 아니라 파일시스템**을 훑는다(`Get-ChildItem -Filter 'test-*.mjs'`). 그래서 `scripts/gissue/tests/test-slackbot-deploy-parity.mjs`(giip #6713 세션 산출물)는 **미커밋 상태로 워킹 트리에만** 남아 있었고, ① 그대로 실행하면 `makeTree` 의 `undefined` 처리 결함으로 죽어(누락 시나리오 3건이 검증되지 않은 채 exit 1) **CI 를 적색으로** 만들고 ② 기대 건수 검사는 "기대보다 **적을 때만**" 실패하므로 **죽은 테스트를 건수로는 못 잡았다**. → 결함 수리(누락 시나리오 복원) + 커밋 편입 + `$ExpectedMjsTestCount` **11 → 12** 재기준. 검증: 새 테스트 `pass=21 fail=0` · 격리 클린 워크트리에서 정본 게이트 전수 **exit 0**(ps1 69 / mjs 12 / 링크스캔 1 / slack-bot 스위트 8파일·100케이스·실패 0) · **음성 대조군 ①**(파일 삭제 → 게이트 exit 1, `mjs 11 < 12`) · **음성 대조군 ②**(검사기 `ok` 판정 돌연변이 → 새 테스트 exit 1). → [KNOW-061 후속 절](../.agent/k_layer/notes/KNOW-061_repo_gate_must_cover_every_test_corpus_in_the_repo.md), [게이트 러너](../scripts/gissue/run-repo-gates.ps1), [회귀 테스트](../scripts/gissue/tests/test-slackbot-deploy-parity.mjs)
 
 ## 2026-11-29
 - **Actionflow 게이트의 "거짓 FAIL" 은 앵커 문자열뿐 아니라 검증 수단(운반 경로)에서도 난다 — quota 소진·CDN 캐시·바이트 디코딩 (giip 6806)** — 앵커가 완벽한데 게이트가 실패하는 또 다른 축을 3건 실측했다. 모두 **판정 대상(코드)은 정상**인데 **검증 수단**이 못 본 형태다. ① `api.github.com` 무인증 core quota(60회/시간/IP) 소진 시 **404 여야 하는 음성 대조군까지 403** 이 난다 → "파일 없다" 와 "quota 다졌다" 가 구분되지 않는다. 게이트 실행 자체가 죽은 상태이므로 **attempt 를 쓰지 말고** quota 리셋을 기다린다. ② `raw.githubusercontent.com` CDN 은 quota 제한이 없어 ①을 피해 계속 쓸 수 **대신 머지 직후 구 버전을 반환**한다(캐시) → **머지된 main 과 바이트 대조(CRLF 정규화 후 `diff -q`)** 로 신선함을 증명한 뒤에만 스텝 URL 로 쓴다. ③ PS 5.1 `Invoke-WebRequest` 를 `Accept: application/vnd.github.raw` 로 **직접** 호출하면 `.Content` 가 `System.Byte[]` 로 돌아와 `-like` 비교가 **항상 False** 다(실측: 같은 URL·앵커가 직접 호출은 11건 전부 FAIL · 워커와 같은 `Invoke-GiipJsonRequest -Raw` 는 13건 전부 PASS) → 사전 검증은 **워커와 같은 코드 경로**로만. 이번 세션은 13스텝 전부 사전 통과를 확인한 뒤 attempt=2 에 SUCCESS(afSn=617 · afExecSn=918). → [KNOW-062 §6](../.agent/k_layer/notes/KNOW-062_http_check_anchor_must_not_depend_on_json_whitespace.md)
