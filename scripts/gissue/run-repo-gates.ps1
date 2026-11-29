@@ -23,11 +23,14 @@
 #   2) ps1 회귀 테스트 전수 : scripts/gissue/tests/test-*.ps1
 #   3) mjs 회귀 테스트 전수 : scripts/gissue/tests/test-*.mjs
 #   4) 마크다운 상대링크 스캔 : scripts/gissue/lib/relative-links.mjs
+#   5) slack-bot 회귀 테스트 스위트 : slack-bot/tests/*.test.js
+#      (판정은 lib/slackbot-suite-gate.ps1 한 곳 — 여기서는 호출만 한다. giip 6804/6812/6822)
 #
 # 사용법:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipPs1Tests
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipMjsTests
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -SkipSlackBotTests
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/run-repo-gates.ps1 -RepoRoot <저장소 루트>
 #
 # 종료코드: 0 = 전 단계 통과 / 1 = 실패 또는 검사 0건
@@ -44,6 +47,9 @@ param(
 
     # 단계 4(마크다운 상대링크 스캔)를 건너뛴다.
     [switch]$SkipLinkScan,
+
+    # 단계 5(slack-bot 회귀 테스트 스위트)를 건너뛴다.
+    [switch]$SkipSlackBotTests,
 
     # 저장소 루트. 미지정이면 **이 스크립트 위치에서 2단계 상위**로 추정한다
     # (scripts/gissue → scripts → 저장소 루트) — 워크트리/공유 체크아웃 어디서 호출해도
@@ -111,8 +117,19 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 # 2026-11-29: 시간 캡 초과 시 "종결 상태는 READY 로 되돌리지 않는다" 회귀 테스트 1건
 #   (test-timebox-guard.ps1, giip 6739) 추가 → 67 → 68.
 #   (실재 ps1 테스트 68건으로 2026-11-29 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
-$ExpectedPs1TestCount = 68
+# 2026-11-29: slack-bot 회귀 테스트 스위트 게이트 결선 회귀 테스트 1건
+#   (test-slackbot-suite-gate.ps1, giip 6812 — 원본 6804) 추가 → 68 → 69.
+#   (실재 ps1 테스트 69건으로 2026-11-29 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
+$ExpectedPs1TestCount = 69
 $ExpectedMjsTestCount = 11
+
+# slack-bot 회귀 테스트 스위트 기대 건수 (단계 5 — giip 6812, 원본 6804).
+#   PR #595(giip #6766) 가 추가한 `slack-bot/tests/csn-lang-cache.test.js` 는 어디에도 자동 실행되지
+#   않았다 — 게이트가 돌리는 회귀 테스트는 scripts/gissue/tests/test-*.ps1·test-*.mjs 뿐이고
+#   `slack-bot/tests/*.test.js`(8파일 · 100케이스)는 CI 에 결선돼 있지 않았다.
+#   → "환경파일 영속화 계약"이 재발해도 CI 가 잡지 못하는 공백. 이 수로 하한선을 둔다.
+#   (실재 slack-bot/tests/*.test.js 8건으로 2026-11-29 실측 — 기대값과 정확히 일치(슬랙 0).)
+$ExpectedSlackBotTestFileCount = 8
 
 function Write-Gate([string]$Message) {
     Write-Output ("[REPO-GATE] " + $Message)
@@ -145,6 +162,7 @@ $RepoRoot = $resolvedRoot.Path
 $TestsDir = Join-Path $RepoRoot 'scripts\gissue\tests'
 $ParseGate = Join-Path $RepoRoot 'scripts\gissue\check-ps1-parse.ps1'
 $LinkScanner = Join-Path $RepoRoot 'scripts\gissue\lib\relative-links.mjs'
+$SlackBotSuiteLib = Join-Path $RepoRoot 'scripts\gissue\lib\slackbot-suite-gate.ps1'
 
 Write-Gate "저장소 루트: $RepoRoot"
 Write-Gate ("엔진: Windows PowerShell " + $PSVersionTable.PSVersion.ToString())
@@ -157,6 +175,12 @@ if (-not (Test-Path -LiteralPath $TestsDir -PathType Container)) {
     Write-GateFail "회귀 테스트 디렉터리를 찾을 수 없습니다: $TestsDir"
     exit 1
 }
+if (-not (Test-Path -LiteralPath $SlackBotSuiteLib -PathType Leaf)) {
+    Write-GateFail "slack-bot 회귀 테스트 스위트 게이트 라이브러리를 찾을 수 없습니다: $SlackBotSuiteLib"
+    exit 1
+}
+# 판정 로직은 lib 한 곳에 둔다(rule 48 single-source). YAML 과 이 스크립트에 판정을 복붙하지 않는다.
+. $SlackBotSuiteLib
 
 $failures = New-Object System.Collections.Generic.List[string]
 $checkedCount = 0
@@ -284,6 +308,35 @@ if ($SkipLinkScan) {
     }
 }
 
+# ── 단계 5: slack-bot 회귀 테스트 스위트 ───────────────────────────────────────
+# 왜 필요한가 (giip 6804 → 6812 → 6822):
+#   PR #595 가 추가한 `slack-bot/tests/csn-lang-cache.test.js` 는 **어디에도 자동 실행되지 않았다.**
+#   게이트가 돌리는 회귀 테스트는 `scripts/gissue/tests/test-*.ps1`·`test-*.mjs` 뿐이고
+#   `slack-bot/tests/*.test.js`(8파일 · 100케이스)는 CI 에 결선돼 있지 않았다.
+#   → "환경파일 영속화 계약"이 재발해도 CI 가 못 잡는다.
+# 판정은 lib(slackbot-suite-gate.ps1) 한 곳에 있고 여기서는 호출만 한다(rule 48 single-source).
+$slackBotSuiteCount = 0
+if ($SkipSlackBotTests) {
+    Write-Gate "단계 5 SKIP — slack-bot 회귀 테스트 스위트 (-SkipSlackBotTests 지정)"
+} else {
+    Write-Gate "단계 5 — slack-bot 회귀 테스트 스위트"
+    $suiteResult = Get-SlackBotSuiteGate -RepoRoot $RepoRoot -ExpectedCount $ExpectedSlackBotTestFileCount
+    $slackBotSuiteCount = $suiteResult.FileCount
+    $checkedCount++
+    if ($suiteResult.Ok) {
+        Write-Gate ("  PASS  slack-bot 회귀 테스트 스위트 — {0}" -f $suiteResult.Reason)
+    } else {
+        Write-GateFail ("slack-bot 회귀 테스트 스위트 실패 — {0}" -f $suiteResult.Reason)
+        # 실패한 케이스(TAP 의 "not ok")와 요약 줄만 뽑아 보여준다 — 전체 출력을 쏟으면 안 읽힌다.
+        foreach ($line in ($suiteResult.Output -split "`r?`n")) {
+            if ($line -match '^\s*not ok' -or $line -match '^#\s*(tests|pass|fail)\s') {
+                Write-Output ("      " + $line)
+            }
+        }
+        $failures.Add(("slack-bot 회귀 테스트 스위트 (exit {0})" -f $suiteResult.ExitCode))
+    }
+}
+
 # ── 판정 ───────────────────────────────────────────────────────────────────────
 if ($checkedCount -eq 0) {
     Write-GateFail "총 검사 건수가 0건입니다 — 통과로 읽지 않습니다 (rule 42)"
@@ -293,9 +346,9 @@ if ($checkedCount -eq 0) {
 Write-Output ""
 if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-GateFail ("실패: " + $f) }
-    Write-Gate ("결과: ps1 {0}건 / mjs {1}건 / 링크스캔 {2} / 실패 {3}건" -f $ps1Count, $mjsCount, $linkScanCount, $failures.Count)
+    Write-Gate ("결과: ps1 {0}건 / mjs {1}건 / 링크스캔 {2} / slack-bot 스위트 {3}건 / 실패 {4}건" -f $ps1Count, $mjsCount, $linkScanCount, $slackBotSuiteCount, $failures.Count)
     exit 1
 }
 
-Write-Gate ("결과: ps1 {0}건 / mjs {1}건 / 링크스캔 {2} / 실패 0건" -f $ps1Count, $mjsCount, $linkScanCount)
+Write-Gate ("결과: ps1 {0}건 / mjs {1}건 / 링크스캔 {2} / slack-bot 스위트 {3}건 / 실패 0건" -f $ps1Count, $mjsCount, $linkScanCount, $slackBotSuiteCount)
 exit 0
