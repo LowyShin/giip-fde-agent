@@ -180,6 +180,67 @@ try {
         Add-Result ($null -ne $rec2 -and $rec2.timestampUtc -match '^\d{4}-\d{2}-\d{2}T') '측정 로그에 UTC 시각 기록'
     }
 
+    # ── 5b) 프로세스 "생성량" 지표 ─────────────────────────────────────────────
+    # 왜 별도 케이스가 필요한가:
+    #   이 이슈의 질문은 "실행된 프로그램 수에 비례해 메모리가 쌓이는가" 다. 답하려면 분모는
+    #   전체 프로세스 수의 순증감(net) 이 아니라 **생성량** 이어야 한다. 순증감은 생성과
+    #   종료가 상쇄돼 0 근처가 되므로 질문에 답하지 못한다.
+    #   결정적 검증을 위해 이전 샘플을 상태 파일에 직접 심고, 그 값이 올바르게 반영되는지 본다.
+    if ($testService) {
+        $log5b = Join-Path $TmpRoot 'created.jsonl'
+        $state5b = Join-Path $TmpRoot 'created.state.json'
+        # 이전 샘플: 30분 전 / pc 는 일부러 틀린 값(현재+1000) / mb 도 일부러 틀린 값.
+        #   pc 를 틀리게 심는 이유는 "순증감은 심은 pc 에서 계산된다" 와
+        #   "생성량은 심은 pc 와 무관하게 실제 시작 시각에서 계산된다" 를 분리해서 보려는 것이다.
+        $prevT = (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o')
+        $fakePc = @(Get-Process -ErrorAction SilentlyContinue).Count + 1000
+        $seed5b = [ordered]@{
+            lastRestartUtc = $null
+            samples        = @([ordered]@{ t = $prevT; mb = 1.0; pc = $fakePc })
+        }
+        [System.IO.File]::WriteAllText($state5b, ($seed5b | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+        $r5b = Invoke-Runner -ServiceName $testService -LogPath $log5b -StatePath $state5b -Extra @('-WhatIf', '-ThresholdMB', '99999999')
+        $rec5b = Get-LastRecord -Path $log5b
+
+        Add-Result ($r5b.code -eq 0) '생성량 측정 케이스 → 종료코드 0' ("exit=" + $r5b.code)
+        Add-Result ($null -ne $rec5b -and $rec5b.PSObject.Properties.Name -contains 'processCreatedCount') '로그에 processCreatedCount 필드 존재'
+        Add-Result ($null -ne $rec5b -and $rec5b.PSObject.Properties.Name -contains 'processStartTimeUnreadableCount') '로그에 processStartTimeUnreadableCount 필드 존재'
+        # 생성량은 0 이상이고 전체 프로세스 수를 넘을 수 없다.
+        Add-Result ($null -ne $rec5b -and $rec5b.processCreatedCount -ge 0) 'processCreatedCount 가 0 이상'
+        Add-Result ($null -ne $rec5b -and $rec5b.processCreatedCount -le $rec5b.systemProcessCount) 'processCreatedCount 가 전체 프로세스 수 이하'
+        # 측정 중인 러너 자신의 powershell 프로세스가 이전 샘플(30분 전) 이후 시작했으므로 최소 1.
+        Add-Result ($null -ne $rec5b -and $rec5b.processCreatedCount -ge 1) 'processCreatedCount 가 이전 샘플 이후 새로 시작된 프로세스를 센다'
+        # 심은 잘못된 pc 값은 순증감에만 반영되고 생성량에는 영향이 없다.
+        Add-Result ($null -ne $rec5b -and $rec5b.deltaProcessCount -lt -500) 'deltaProcessCount 는 상태 파일의 pc 값에서 계산(순증감)'
+        Add-Result ($null -ne $rec5b -and $rec5b.processCreatedCount -ne $rec5b.deltaProcessCount) '생성량과 순증감은 서로 다른 값'
+        # growthMBPerNewProcess 의 분모가 "생성량" 인지 기록 값으로 재현해 확인한다.
+        if ($null -ne $rec5b -and $rec5b.processCreatedCount -gt 0 -and $null -ne $rec5b.growthMBPerNewProcess) {
+            $expectedG = [math]::Round(([double]$rec5b.deltaPrivateBytesMB / [double]$rec5b.processCreatedCount), 4)
+            Add-Result ([math]::Abs(([double]$rec5b.growthMBPerNewProcess - $expectedG)) -lt 0.0001) `
+                'growthMBPerNewProcess 의 분모가 프로세스 생성량' ("기록=" + $rec5b.growthMBPerNewProcess + " 기대=" + $expectedG)
+        } else {
+            Add-Skip 'growthMBPerNewProcess 분모 검증' '생성량 0 이라 분모를 만들 수 없음'
+        }
+    } else {
+        Add-Skip '프로세스 생성량 지표 케이스' 'PrivateBytes 를 읽을 수 있는 실행 중 서비스를 찾지 못했습니다'
+    }
+
+    # ── 5c) 이전 샘플이 없을 때(첫 실행) ───────────────────────────────────────
+    # 기준점이 없으면 생성량은 알 수 없다. 임의 숫자를 넣지 않고 null 로 남겨야 한다.
+    if ($testService) {
+        $log5c = Join-Path $TmpRoot 'first.jsonl'
+        $state5c = Join-Path $TmpRoot 'first.state.json'
+        $r5c = Invoke-Runner -ServiceName $testService -LogPath $log5c -StatePath $state5c -Extra @('-WhatIf', '-ThresholdMB', '99999999')
+        $rec5c = Get-LastRecord -Path $log5c
+        Add-Result ($r5c.code -eq 0) '첫 실행(이전 샘플 없음) → 종료코드 0' ("exit=" + $r5c.code)
+        Add-Result ($null -ne $rec5c -and $rec5c.PSObject.Properties.Name -contains 'processCreatedCount') '첫 실행에도 processCreatedCount 필드 존재'
+        Add-Result ($null -eq $rec5c.processCreatedCount) '첫 실행 → processCreatedCount 는 null(기준점 없음)'
+        Add-Result ($null -eq $rec5c.growthMBPerNewProcess) '첫 실행 → growthMBPerNewProcess 는 null'
+        Add-Result ($null -eq $rec5c.deltaProcessCount) '첫 실행 → deltaProcessCount 는 null'
+    } else {
+        Add-Skip '첫 실행(기준점 없음) 케이스' 'PrivateBytes 를 읽을 수 있는 실행 중 서비스를 찾지 못했습니다'
+    }
+
     # ── 6) 등록 스크립트: 미리보기는 아무것도 등록하지 않는다 ─────────────────
     $previewService = if ($testService) { $testService } else { 'svcguard-test-sample' }
     $previewOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $Registrar -Action Register -WhatIf -ServiceName $previewService 2>&1
