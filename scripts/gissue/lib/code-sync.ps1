@@ -26,7 +26,8 @@
 #     스냅샷 뒤에 pull 이 일어나면 그 실행은 즉시 "낡은 코드"로 latch 되어 파괴적 작업을 통째로
 #     건너뛴다(오탐). 반대로 pull 이 먼저 끝나면 새 코드가 메모리에 적재되고 스냅샷도 새 코드 기준이 된다.
 #
-# 이 파일은 러너의 다른 함수를 부르지 않는다(자기완결). PowerShell 5.1 호환.
+# 이 파일은 러너의 다른 함수를 부르지 않는다(자기완결 — 같은 폴더의 형제 라이브러리
+# `bounded-process.ps1` 만 읽어 쓴다). PowerShell 5.1 호환.
 # 소비처: run-gissue-claude.ps1(기동 초입) + tests/test-code-sync.ps1(네트워크 없는 로컬 git 검증).
 
 # ── git 호출 포트 ─────────────────────────────────────────────────────────────────
@@ -48,6 +49,54 @@ function Get-GissueGitOutput {
         $ErrorActionPreference = $prevEap
     }
     return [pscustomobject]@{ Exit = [int]$exit; Text = "$raw" }
+}
+
+# ── 유한 타임아웃 git 실행기 (giip 7238) ──────────────────────────────────────────
+# 왜 따로 있는가: `git fetch` / `git merge` 는 **네트워크에 닿는** 호출이라 멈출 수 있다.
+#   멈춘 채로 있으면 러너는 기동 초입에서 아무 처리 로그도 남기지 못한 채 작업 스케줄러의
+#   2시간 실행 제한에 걸려 **외부에서 kill** 된다(사유가 안 남는다 — 2026-12 실측).
+#   ⇒ 네트워크에 닿는 git 호출만 유한 타임아웃을 건다(로컬 git 연산은 30초면 충분하다).
+#
+# 실행기 재사용: `lib/bounded-process.ps1` 의 Invoke-GissueBoundedProcess(Start-Process +
+# WaitForExit 유한 대기)를 그대로 쓴다 — 새 실행기를 만들지 않는다(규칙 48: 판정·실행 로직의
+# 단일 출처). 형제 파일이라 같은 폴더에서 읽는다.
+# 못 읽으면 **종전 동작(무제한) 그대로** 로 내려간다(fail-open) — 조용히 실패하지 않게
+# Bounded=$false 로 표시해 호출부가 구분할 수 있게 한다.
+$script:GissueBoundedProcessReady = $false
+try {
+    $boundedLib = Join-Path $PSScriptRoot 'bounded-process.ps1'
+    if (Test-Path -LiteralPath $boundedLib) { . $boundedLib; $script:GissueBoundedProcessReady = $true }
+} catch { }
+
+# 유한 타임아웃 git 호출 — 반환: Exit / Text / TimedOut / TimeoutSec / Bounded
+function Get-GissueGitOutputBounded {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string[]]$GitArgs,
+        [int]$TimeoutSec = 0,
+        [string]$GitExe = 'git'
+    )
+    if (-not $script:GissueBoundedProcessReady) {
+        $r = Get-GissueGitOutput -RepoRoot $RepoRoot -GitArgs $GitArgs
+        return [pscustomobject]@{ Exit = $r.Exit; Text = $r.Text; TimedOut = $false; TimeoutSec = 0; Bounded = $false }
+    }
+    if ($TimeoutSec -le 0) { $TimeoutSec = Resolve-GissueBoundedCallTimeoutSec -Kind 'GitNet' }
+    $fullArgs = @('-C', $RepoRoot) + @($GitArgs)
+    $res = Invoke-GissueBoundedProcess -FilePath $GitExe -ArgumentList $fullArgs -TimeoutSec $TimeoutSec
+    if (-not $res.Started) {
+        return [pscustomobject]@{ Exit = -1; Text = "git 실행 실패: $($res.StdErr)"; TimedOut = $false; TimeoutSec = $TimeoutSec; Bounded = $true }
+    }
+    if ($res.TimedOut) {
+        return [pscustomobject]@{
+            Exit = -1
+            Text = "timeout: ${TimeoutSec}초 제한을 넘겨 중단(무응답 감지)"
+            TimedOut = $true; TimeoutSec = $TimeoutSec; Bounded = $true
+        }
+    }
+    $text = ''
+    if ($res.StdOut) { $text += $res.StdOut }
+    if ($res.StdErr) { $text += $res.StdErr }
+    return [pscustomobject]@{ Exit = [int]$res.ExitCode; Text = $text; TimedOut = $false; TimeoutSec = $TimeoutSec; Bounded = $true }
 }
 
 # ── 체크아웃 상태 조회 ────────────────────────────────────────────────────────────
@@ -192,6 +241,13 @@ function Sync-GissueScriptDir {
 #                 같으면 null(= 같은 위치이므로 복사가 필요 없다)
 #   FetchError  : fetch 실패 사유(있으면)
 #   MergeError  : fast-forward 실패 사유(있으면)
+#   TimedOut    : 네트워크 git 호출이 **자기 제한 시간을 넘어 무응답**으로 끊겼는지 (giip 7238)
+#   FetchTimeoutSec / MergeTimeoutSec : 해당 호출에 건 유한 타임아웃(초)
+#
+# **TimedOut 는 다른 실패와 구분된다 (giip 7238)**: 인증 오류·로컬 변경·대상 없음 같은 실패는
+#   옛 코드로 계속하는 fail-open 이다. 그러나 **무응답(timeout)** 은 러너가 기동 초입에서 아무
+#   로그도 남기지 못한 채 멈췄다가 작업 스케줄러의 실행 제한으로 kill 되는 사고의 직접 원인이므로,
+#   호출부(러너)가 사유를 남기고 자발적으로 종료할 수 있게 표시해 준다.
 function Sync-GissueAgentRepo {
     param(
         [string]$RepoRoot = '',
@@ -199,13 +255,20 @@ function Sync-GissueAgentRepo {
         [string]$Remote = 'origin',
         [string]$Branch = 'main',
         [scriptblock]$Log = $null,
-        [switch]$NoRemote
+        [switch]$NoRemote,
+        # 네트워크 git 호출의 유한 타임아웃(초). 0 이하면 lib/bounded-process.ps1 의
+        # Resolve-GissueBoundedCallTimeoutSec -Kind 'GitNet' 기본값(300초)을 쓴다.
+        [int]$GitNetTimeoutSec = 0,
+        # git 실행 파일 경로(기본 'git' = PATH 해석). 회귀 테스트에서 "멈춘 git" 대역을
+        # 주입할 때만 쓴다 — 운영 경로에서는 기본값 그대로다.
+        [string]$GitExe = 'git'
     )
     $say = { param($m) if ($Log) { & $Log $m } }
     $result = [pscustomobject]@{
         Status = 'skipped-no-target'; Reason = ''; RepoRoot = ''; Branch = $Branch
         ShaBefore = ''; ShaAfter = ''; ExecRoot = $ExecRoot; CopyResult = $null
         FetchError = ''; MergeError = ''
+        TimedOut = $false; FetchTimeoutSec = 0; MergeTimeoutSec = 0
     }
     if (-not $RepoRoot) {
         $result.Reason = '동기화 대상 체크아웃을 찾지 못함(GIIP_FDE_REPO_ROOT 미설정, 러너 위치도 체크아웃이 아님)'
@@ -245,20 +308,24 @@ function Sync-GissueAgentRepo {
         return $result
     }
 
-    # ── fetch ──
-    $fetch = Get-GissueGitOutput -RepoRoot $RepoRoot -GitArgs @('fetch', $Remote, $Branch, '--quiet')
+    # ── fetch ──(네트워크에 닿는 호출 → 유한 타임아웃, giip 7238)
+    $fetch = Get-GissueGitOutputBounded -RepoRoot $RepoRoot -GitArgs @('fetch', $Remote, $Branch, '--quiet') -TimeoutSec $GitNetTimeoutSec -GitExe $GitExe
+    $result.FetchTimeoutSec = $fetch.TimeoutSec
     if ($fetch.Exit -ne 0) {
         $result.Status = 'failed'
         $result.FetchError = "$($fetch.Text)".Trim()
+        $result.TimedOut = [bool]$fetch.TimedOut
         $result.Reason = "fetch 실패(exit=$($fetch.Exit)): $($result.FetchError)"
         & $say "[CODE-SYNC][WARN] $($result.Reason) — 옛 코드로 계속"
         return $result
     }
     # ── fast-forward merge ──(로컬이 앞서 있으면 실패한다 — reset 하지 않는다)
-    $merge = Get-GissueGitOutput -RepoRoot $RepoRoot -GitArgs @('merge', '--ff-only', "$Remote/$Branch")
+    $merge = Get-GissueGitOutputBounded -RepoRoot $RepoRoot -GitArgs @('merge', '--ff-only', "$Remote/$Branch") -TimeoutSec $GitNetTimeoutSec -GitExe $GitExe
+    $result.MergeTimeoutSec = $merge.TimeoutSec
     if ($merge.Exit -ne 0) {
         $result.Status = 'failed'
         $result.MergeError = "$($merge.Text)".Trim()
+        $result.TimedOut = [bool]$merge.TimedOut
         $result.Reason = "fast-forward 실패(exit=$($merge.Exit)): $($result.MergeError)"
         & $say "[CODE-SYNC][WARN] $($result.Reason) — 옛 코드로 계속"
         return $result

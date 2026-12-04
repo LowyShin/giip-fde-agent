@@ -175,7 +175,7 @@ giip 4429 의 "한계(알려진 미해결)" 3건을 각각 독립 PR 로 해소�
 | 소비처 | 종료코드(0 정상 / 1 무소식·판정 불가)는 점검 태스크의 `LastTaskResult`, `-Json` 은 대시보드·사람, `[OPS]` 이슈는 **사람이 보는 알림 채널**이지 작업 큐가 아니다(giip #4907 — §4 참고) |
 | 등록 | `scripts/gissue/register-gissue-liveness-task.ps1` (매시 :37, 태스크명 `GIIP_GissueLiveness_Hourly`). **사람이 실행한다** — 스케줄러 변경은 자동화하지 않는다 |
 | 이슈 도구 | `scripts/gissue/lib/liveness-ops-issue.js` (열린 이슈 찾기 / 진행 보고 코멘트 / 회복 시 DONE 닫기 / 최초 등록 — stdout 은 JSON 1줄, 실패는 `ok=false`+종료코드 1) |
-| 테스트 | `scripts/gissue/tests/test-gissue-liveness.ps1` (가짜 로그 디렉터리 + mtime 픽스처 + 스텁 도구 주입 — 중복 방지·진행 보고·회복 종료·조회 실패 미등록·쓰기 CSN 계약·에피소드 외부 종료 가드), `scripts/gissue/tests/test-liveness-ops-issue.mjs` (제목 매칭·조회 후보 CSN·조회 SK 선택 규칙 + `find()` 조회 흐름 — 네트워크 주입으로 후보 CSN·SK 선택·응답 cSn 가드·실패 전파 고정), `scripts/gissue/tests/test-queue-ops-exclude.mjs` (자동 감지 `[OPS]` 이슈의 **작업 큐 제외** — 제목 접두사 판정 + `check-gissue-liveness.ps1` 의 `$title` 과의 커플링 + `--queue`/`--status` 두 경로의 출력 차이) |
+| 테스트 | `scripts/gissue/tests/test-gissue-liveness.ps1` (가짜 로그 디렉터리 + mtime 픽스처 + 스텁 도구 주입 — 중복 방지·진행 보고·회복 종료·조회 실패 미등록·쓰기 CSN 계약·에피소드 외부 종료 가드), `scripts/gissue/tests/test-liveness-ops-issue.mjs` (제목 매칭·조회 후보 CSN·조회 SK 선택 규칙 + `find()` 조회 흐름 — 네트워크 주입으로 후보 CSN·SK 선택·응답 cSn 가드·실패 전파 고정), `scripts/gissue/tests/test-queue-ops-exclude.mjs` (자동 감지 `[OPS]` 이슈의 **작업 큐 제외** — 제목 접두사 판정 + `check-gissue-liveness.ps1` 의 `$title` 과의 커플링 + `--queue`/`--status` 두 경로의 출력 차이), `scripts/gissue/tests/test-ops-issue-title.ps1` (제목 **단일 출처** `lib/ops-issue-title.json` 와 세 소비처의 일치 + 러너 층 큐 재진입 방어 — giip 7238), `scripts/gissue/tests/test-runner-self-limit.ps1` (러너 자기 제한 시간 판정·사유 로그·멈춘 git 실측 — giip 7238) |
 
 **판정**
 - CSN 별: `OK`(최근 `-MaxSilentHours` 이내 로그 갱신, 기본 3h = 스케줄 1h + 긴 실행 상한 105분 여유) /
@@ -277,6 +277,86 @@ Test-Path scripts\gissue\lib\liveness-ops-issue.js
 **스냅샷(2026-11-13)**: 정본은 반영 완료. 운영 사본(원본 저장소, §13-2)은 `Get-LivenessEpisode` 0회 · 도구 파일
 없음 = **미이식 상태**. 반영은 운영 사본 소관 영역이므로 정본 세션이 대신 쓰지 않는다(타 CSN 쓰기 금지) — 반영
 여부는 위 확인 명령으로 언제든 다시 확인한다.
+
+### 16-2) "무소식"과 "러너 무응답"을 구분한다 — 강제 종료(id=329) 판별 절차 (giip 7238)
+
+`[OPS] gissue 처리 무소식 감지` 이슈가 붙었다고 **항상** "어떤 CSN 의 큐가 정체"인 것은 아니다.
+실측에서 두 번째 종류가 확인됐다 — **러너 프로세스 자체가 멈춘 것.** 둘은 원인이 다르고 조치도 다르므로
+먼저 구분한다.
+
+| 구분 | "큐 정체" | "러너 무응답" |
+|---|---|---|
+| 처리 로그 공백 | **일부** CSN 만 열려 있음 | **모든** CSN 이 **동시에** 열려 있음 |
+| 다른 산출물 | CSN 로그만 멈춤 | 러너 공통 산출물(경보 로그·회전 기록·상태 파일)도 **같이** 멈춤 |
+| 스케줄러 이벤트 | 강제 종료 기록 없음 | **id=329 강제 종료** 기록이 매시간 남음 |
+| 조치 | 그 CSN 의 큐·락·이슈를 본다 | 러너 기동 초입의 무응답 구간을 본다 |
+
+#### (1) 스케줄러 이벤트 로그에서 강제 종료(id=329) 확인
+
+작업 스케줄러는 러너를 **외부에서 kill** 한다. 그래서 "왜 멈췄는가"는 러너가 남긴 로그가 아니라
+스케줄러 이벤트 로그에 있다.
+
+```powershell
+# 처리 본체 태스크의 강제 종료(id=329) 기록 — 'terminated due to exceeding the time
+# allocated for execution' 이 사유다. 시간 범위를 좁힐수록 빠르다(넓게 조회하면 몇 분 걸린다).
+Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational'; StartTime=(Get-Date).AddHours(-6)} |
+  Where-Object { $_.Id -eq 329 -and $_.Message -like '*GIIP_Gissue_Claude*' } |
+  Select-Object TimeCreated, Id
+```
+
+- 태스크 실행 제한(`ExecutionTimeLimit`)이 **프로세스 시작 시각** 기준이고, 러너의 자기 마감시각은
+  잡 launch 시각 기준이라 둘이 어긋나면 외부 kill 이 먼저 온다(§13-5 "왜 필요한가" 1번).
+- **`LastTaskResult` 는 실패 신호가 아니다.** `0x41306`(SCHED_S_TASK_TERMINATED)은 "스케줄러가 태스크를
+  종료시켰다"는 뜻이지, 스케줄러가 뱉은 결과 코드가 아니다. §13-5 규칙(2)이 말하는 대로 **처리 산출물의
+  신선도**로 판단한다.
+
+#### (2) 락이 "죽은 프로세스의 것"인지 확인하는 방법 — 그리고 지우지 않는다
+
+```powershell
+# 라이브 로그 디렉터리에서 락 파일의 PID 와 프로세스 생존을 대조한다.
+Get-ChildItem '<배포 디렉터리>/scripts/gissue/logs/*.lock' | ForEach-Object {
+  $pid_ = (Get-Content -LiteralPath $_.FullName -Raw).Trim().Split('|')[0]
+  [pscustomobject]@{ Lock = $_.Name; Pid = $pid_; Alive = [bool](Get-Process -Id $pid_ -ErrorAction SilentlyContinue) }
+}
+```
+
+- **죽은 PID 의 락은 이미 회수되어 존재하지 않는다.** 무소식 이슈 본문이 "죽은 프로세스의 락 방치(PID nnn)"를
+  지목해도, 그 PID 를 담은 락 파일이 **없으면 정리 대상이 없다** — 이미 회수된 것이다.
+- **남의 락을 임의로 지우지 않는다.** 락은 "락의 PID 가 살아 있는가"로만 판단한다.
+
+#### (3) 러너 기동 초입의 무응답 구간 — 자동 반영(자기 갱신)
+
+처리 본체(`run-gissue-claude.ps1`)는 기동 초입에 **자동 반영(자기 갱신)** 을 먼저 돈다(§17-7).
+그 구간의 `git fetch` / `git merge` 는 **네트워크에 닿는 호출**이라 멈출 수 있고, 멈춘 동안 러너는
+**어떤 처리 로그에도 줄을 남기지 않는다**(CSN 별 처리 로그는 Phase 1 이후에만 적힌다).
+그 결과가 위 표의 "러너 무응답"이다 — 모든 CSN 이 동시에 침묵하고, 스케줄러가 id=329 로 kill 한다.
+
+⇒ 그래서 정본은 두 겹의 자기 제한 시간을 갖는다(giip 7238).
+
+| 계층 | 정본 | 한도 | 초과 시 |
+|---|---|---|---|
+| 대기 구간(개별 호출) | `lib/bounded-process.ps1` 의 `GitNet` 종류 | 기본 300초 (`GISSUE_GIT_NET_CALL_TIMEOUT_SEC`) | 호출을 끊고 사유를 남긴다. 동기화 결과에 `TimedOut=true` 로 표시된다 |
+| 러너 전체 | `lib/runner-self-limit.ps1` | 기본 105분 (`GISSUE_RUNNER_SELF_LIMIT_MIN`) | **사유 로그(`logs/gissue_ALERT.log`) + 종료 코드 3** 으로 자발적으로 종료한다 |
+
+- 종료 코드 3 은 신규 값이다(0 = 정상, 2 = 설정 오류). 러너의 종료 코드로 분기하는 호출자는 없다 —
+  작업 스케줄러는 결과 코드만 기록한다. 그래도 **사유가 남는 종료**가 강제 종료보다 낫다.
+- **무응답(timeout)만 종료 대상**이고, 인증 오류·로컬 변경·대상 없음 같은 실패는 옛 코드로 계속한다
+  (fail-open). 무응답은 "이 PC 의 원격 git 접근이 막혔다"는 사실이라 계속하면 낡은 코드로 세션을
+  계속 도는 함정이 된다(§11).
+
+#### (4) 자동 감지 이슈는 "작업"이 아니다 — 큐 재진입 방어
+
+`[OPS] gissue 처리 무소식 감지` 는 감지 기록이지 작업이 아니다. 그래서 큐에 들어와도 에이전트 세션
+1회분을 소모해서는 안 된다.
+
+- **제목의 정본은 `scripts/gissue/lib/ops-issue-title.json` 한 파일이다.** 소비처가
+  `list-issues.js` · `lib/only-isn.ps1` · `check-gissue-liveness.ps1` 세 곳이었고 각각 리터럴을 들고
+  있었기에, 한쪽만 고치면 **조용히** 큐 제외가 깨졌다(규칙 48).
+- 러너 층의 방어는 `lib/only-isn.ps1` 의 `Select-GissueWorkQueueIssues` 다 — **큐를 만드는 쪽이 무엇이든**
+  (API 경로 / DB 직접접속 SQL 경로) 같은 순수 판정으로 한 번 더 거른다.
+- 회귀 테스트: `scripts/gissue/tests/test-ops-issue-title.ps1`(단일 출처 · 소비처 일치 · 큐 제외),
+  `scripts/gissue/tests/test-queue-ops-exclude.mjs`(큐에서 빠지고 상태 직접 조회에서는 보이는 두 경로의 출력 차이),
+  `scripts/gissue/tests/test-runner-self-limit.ps1`(자기 제한 시간 판정·사유 로그·멈춘 git 실측).
 
 ## 17) 스케줄러 본체 비AI 원칙 + tKVS 시작/알람/리포트 (giip 5345)
 
