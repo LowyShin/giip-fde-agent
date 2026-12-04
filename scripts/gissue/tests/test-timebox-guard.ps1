@@ -21,6 +21,7 @@
 #   E. 규칙 문서 양방향 링크 / F. 캐리어오버 PR 귀속 규칙 (giip 6806)
 #   G. 조회 공급원 가드 — 보존 집합(DONE/CANCELLED/CLOSED)의 상태를 **조회가 실제로 볼 수 있어야** 한다
 #      (giip 6814 — 판정만 정확하고 판정 입력(조회 Row)이 그 상태를 못 보면 fail-open 으로 READY 복귀)
+#   H. 시간 캡 후속의 원본(체인 부모) 종결 규칙 (giip 7261 — 6739→7261 7노드 증식 방지)
 #
 # 실행: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/tests/test-timebox-guard.ps1
 # 종료코드: 0 = 전건 PASS, 1 = 1건 이상 FAIL
@@ -225,6 +226,43 @@ Assert-True ($lookupSet -contains 'CLOSED') 'G-5 조회 상태 목록이 CLOSED 
 $mutantLookup = @($lookupSet | Where-Object { $_ -ne 'CANCELLED' })
 Assert-True (@($preserveSet | Where-Object { $mutantLookup -notcontains $_ }).Count -gt 0) 'G-6 돌연변이(조회 목록에서 CANCELLED 제거) 구현은 같은 검사에서 FAIL 로 판정된다'
 Assert-True ((@($preserveSet | Where-Object { $lookupSet -notcontains $_ }).Count -eq 0) -ne (@($preserveSet | Where-Object { $mutantLookup -notcontains $_ }).Count -eq 0)) 'G-7 정상/돌연변이 결과가 갈린다 — 조회 공급원 검사가 무의미하지 않다'
+
+# ────────────────────────────────────────────────────────────────────────────
+# H. 시간 캡 후속(캐리어오버) 이슈의 체인 부모 종결 규칙 가드 — 잔여 증식 방지 (giip 7261)
+# ────────────────────────────────────────────────────────────────────────────
+Write-Output 'H. 시간 캡 후속의 원본(체인 부모) 종결 규칙 (giip 7261 증식 방지)'
+
+# 왜 필요한가 (giip 7261 실측):
+#   40분 캡 분기는 잔여 작업을 후속(캐리어오버) 이슈로 등록하고 **원본을 READY 로 되돌린다**(§13-5-2 규칙 4).
+#   READY 인 원본은 다음 :07 에 다시 잡히고, 또 40분을 넘기면 **또 다른 후속 이슈**가 만들어진다.
+#   중복 방지 판정은 "미해결" 후속이 있을 때만 새 등록을 멈추므로, 후속이 종결된 뒤에는 새 후속이 다시 생긴다.
+#   실측: 하나의 40분 캡 결함 수정이 6739 → 6756 → 6762 → 6764 → 6806 → 6837 → 7261 로 **7노드** 증식됐다.
+#   → 규칙(후속을 닫을 때 원본도 닫는다)이 정본 문서·k-layer 어디에도 기록돼 있지 않아 같은 사고가 재발한다.
+# 규칙 문서와 k-layer 노트는 사람이 안 읽으면 조용히 사라지므로 **그 사라짐을 회귀 테스트로 고정**한다(§E·§F 와 같은 패턴).
+$Know063Ps1 = Join-Path $RepoRoot '.agent\k_layer\notes\KNOW-063_timebox_followup_chain_parent_must_be_closed_when_the_followup_completes.md'
+Assert-True (Test-Path -LiteralPath $Know063Ps1) 'H-1 KNOW-063 노트가 존재한다'
+$know063Src = [System.IO.File]::ReadAllText($Know063Ps1, [System.Text.Encoding]::UTF8)
+
+# 정본 운용 문서: 체인 부모 종결 규칙 절(§13-5-3)과 그 근거(마커 3조건·알려진 지식 링크).
+Assert-True ($runtimeSrc.Contains('13-5-3')) 'H-2 정본 운용 문서에 체인 부모 종결 규칙 절(§13-5-3)이 있다'
+Assert-True ($runtimeSrc.Contains('[SPLIT-CLOSE]')) 'H-3 정본 운용 문서가 원본 종결 마커([SPLIT-CLOSE])를 명시한다'
+Assert-True ($runtimeSrc.Contains('분할 이전')) 'H-4 정본 운용 문서가 마커 3조건 중 "분할 이전" 문구를 명시한다'
+Assert-True ($runtimeSrc.Contains('KNOW-063_timebox_followup_chain_parent_must_be_closed_when_the_followup_completes.md')) 'H-5 정본 운용 문서가 알려진 지식(KNOW-063)으로 링크한다'
+
+# k-layer 노트: 규칙·증식 사례·마커 판정 함수를 기록한다(노트가 정본이다).
+Assert-True ($know063Src.Contains('[SPLIT-CLOSE]')) 'H-6 KNOW-063 가 원본 종결 마커([SPLIT-CLOSE])를 기록한다'
+Assert-True ($know063Src.Contains('분할 이전')) 'H-7 KNOW-063 가 "분할 이전" 3조건 문구를 기록한다'
+Assert-True ($know063Src.Contains('Test-HasSplitCloseMarker')) 'H-8 KNOW-063 가 감사 면제 판정 함수(Test-HasSplitCloseMarker)를 가리킨다'
+Assert-True ($know063Src.Contains('6762')) 'H-9 KNOW-063 가 미종결 체인 루트(#6762)를 기록한다'
+Assert-True ($know063Src.Contains('§13-5-3')) 'H-10 KNOW-063 가 정본 운용 문서 절(§13-5-3)을 가리킨다'
+
+# 자기 검증 — 절이 사라진(돌연변이) 문서본은 같은 검사에서 FAIL 로 판정되어야 한다.
+$mutantRuntime063 = $runtimeSrc -replace '13-5-3', 'REMOVED-CHAIN-PARENT-RULE'
+Assert-True (-not $mutantRuntime063.Contains('13-5-3')) 'H-11 돌연변이(절 제거) 문서본은 같은 검사에서 FAIL 로 판정된다'
+Assert-True ($mutantRuntime063.Contains('13-5-3') -ne $runtimeSrc.Contains('13-5-3')) 'H-12 정상/돌연변이 결과가 갈린다 — 체인 부모 종결 규칙 검사가 무의미하지 않다'
+$mutantKnow063 = $know063Src -replace 'Test-HasSplitCloseMarker', 'REMOVED-AUDIT-MARKER'
+Assert-True (-not $mutantKnow063.Contains('Test-HasSplitCloseMarker')) 'H-13 돌연변이(노트 절 제거) 노트는 같은 검사에서 FAIL 로 판정된다'
+Assert-True ($mutantKnow063.Contains('Test-HasSplitCloseMarker') -ne $know063Src.Contains('Test-HasSplitCloseMarker')) 'H-14 정상/돌연변이 결과가 갈린다 — 노트 검사가 무의미하지 않다'
 
 Write-Output ''
 Write-Output ("결과: PASS {0}건 / FAIL {1}건" -f $script:Pass, $script:Fail)
