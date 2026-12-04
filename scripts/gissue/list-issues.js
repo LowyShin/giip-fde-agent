@@ -92,12 +92,15 @@ const QUEUE_MODE = !!args.queue;
 // 자동 감지(무소식) 이슈 제목 접두사 — 이 제목의 이슈는 "작업"이 아니라 "감지 기록"이므로
 // **작업 큐(--queue)의 대상이 아니다**(giip #4907 · 큐 오염 2차 방어선).
 //
-// ⚠ 커플링: 이 문자열은 `scripts/gissue/check-gissue-liveness.ps1` 의 `$title` 과 **반드시
-//   동일**해야 한다(그 스크립트가 등록하는 자동 감지 이슈의 제목). 한쪽만 고치면 큐 제외가
-//   조용히 깨진다 — 회귀 테스트(test-queue-ops-exclude.mjs)가 두 값의 일치를 함께 고정한다.
+// ⚠ 단일 출처(giip 7238): 이 문자열의 정본은 `lib/ops-issue-title.json` 이다. 예전에는
+//   이 파일 / `lib/only-isn.ps1` / `check-gissue-liveness.ps1` 세 곳에 리터럴이 흩어져
+//   있었고, 한쪽만 고치면 큐 제외가 **조용히** 깨졌다(세_String 간 커플링만 회귀 테스트로
+//   잡음). 이제 JSON 한 파일을 읽는다 — 회귀 테스트(test-ops-issue-title.ps1)가
+//   "세 소비처가 같은 단일 출처를 읽는다"를 고정한다.
 // 판정 규칙은 lib/liveness-ops-issue.js 의 titleMatch(rowTitle, canonical) 와 동일하다
 //   (정확 일치 또는 그로 시작).
-const AUTO_OPS_TITLE_PREFIX = '[OPS] gissue 처리 무소식 감지';
+const OPS_ISSUE_TITLE_SOURCE = require('./lib/ops-issue-title.json');
+const AUTO_OPS_TITLE_PREFIX = OPS_ISSUE_TITLE_SOURCE.autoOpsTitlePrefix;
 
 // 인자 검증은 main() 안에서 한다 — 이 파일을 require 하는 회귀 테스트가 모듈 로드 시
 // process.exit(2) 로 죽지 않게 하기 위해서다(rule 42 — 검사기가 0건을 보고 PASS 하지 않도록).

@@ -120,7 +120,18 @@ function Write-TempBody {
 }
 
 $ops = if ($OpsCsn) { $OpsCsn } else { "$($env:GISSUE_LIVENESS_OPS_CSN)".Trim() }
+# 자동 감지 제목의 단일 출처(giip 7238) — lib/ops-issue-title.json.
+# 예전엔 이 스크립트 / list-issues.js / lib/only-isn.ps1 세 곳에 리터럴이 있었고, 한쪽만
+# 고치면 큐 제외가 조용히 깨졌다. JSON 을 못 읽을 때만 폴백 리터럴을 쓴다.
 $title = '[OPS] gissue 처리 무소식 감지'
+try {
+    $opsTitleFile = Join-Path (Join-Path $ScriptDir 'lib') 'ops-issue-title.json'
+    if (Test-Path -LiteralPath $opsTitleFile) {
+        $opsTitleJson = Get-Content -LiteralPath $opsTitleFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $opsTitleValue = "$($opsTitleJson.autoOpsTitlePrefix)".Trim()
+        if ($opsTitleValue) { $title = $opsTitleValue }
+    }
+} catch { }
 $script:OpsHelperPath = if ($OpsHelper) { $OpsHelper } else { Join-Path (Join-Path $ScriptDir 'lib') 'liveness-ops-issue.js' }
 $stateFile = Join-Path $LogDir 'gissue_liveness_state.json'
 $state = $null

@@ -137,12 +137,19 @@ function Invoke-GissueBoundedProcess {
 # 외부 호출 한도 해석 — 명시 env > 기본값. 양의 정수가 아니면 기본값을 쓴다.
 # Kind 'Gh': env GISSUE_GH_CALL_TIMEOUT_SEC, 기본 60초.
 # Kind 'Git': env GISSUE_GIT_CALL_TIMEOUT_SEC, 기본 30초.
+# Kind 'GitNet' (giip 7238): env GISSUE_GIT_NET_CALL_TIMEOUT_SEC, 기본 300초.
+#   **네트워크에 닿는** git 호출(fetch/pull/merge) 전용. 로컬 git 연산(30초)과 한도가 다른 이유:
+#   fetch 는 저장소 크기에 따라 수 분이 걸릴 수 있어 30초면 정상 fetch 를 죽인다 — 그러나
+#   무제한(=무응답)은 더 나쁘다. 2026-12-03~04 실측: 러너가 기동 초입의 `git fetch` 에서
+#   멈춰 **매시간 2시간 실행 제한(id=329)으로 kill** 당해 36.8h 동안 아무 처리 흔적도
+#   남기지 않았다(giip 7238). 300초면 정상 fetch 에 여유가 있으면서 유한하다.
 # Kind 'Claude': env GISSUE_CLAUDE_CALL_TIMEOUT_SEC, 기본 300초. (판정 LLM 호출.
 #   실측 정상 판정 11~29초, 실측 무응답 9분+. 300초면 여유가 있으면서 유한하다.)
 function Resolve-GissueBoundedCallTimeoutSec {
-    param([ValidateSet('Gh', 'Git', 'Claude')][string]$Kind)
+    param([ValidateSet('Gh', 'Git', 'GitNet', 'Claude')][string]$Kind)
     if ($Kind -eq 'Gh') { $envName = 'GISSUE_GH_CALL_TIMEOUT_SEC'; $default = 60 }
     elseif ($Kind -eq 'Git') { $envName = 'GISSUE_GIT_CALL_TIMEOUT_SEC'; $default = 30 }
+    elseif ($Kind -eq 'GitNet') { $envName = 'GISSUE_GIT_NET_CALL_TIMEOUT_SEC'; $default = 300 }
     else { $envName = 'GISSUE_CLAUDE_CALL_TIMEOUT_SEC'; $default = 300 }
     $raw = [System.Environment]::GetEnvironmentVariable($envName)
     $n = 0

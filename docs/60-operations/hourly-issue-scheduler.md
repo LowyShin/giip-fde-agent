@@ -349,6 +349,7 @@ GitHub에서 머지했지만, 그 PR을 병합한 세션이 로컬 `lowyworkenv`
 상태였으므로, giip #6329로 복사본을 제거하고 이 링크로 대체했다.
 
 > §16 상세는 분리 문서로 이동했다: [hourly-issue-scheduler-runtime.md](./hourly-issue-scheduler-runtime.md)
+> (§16-2 "무소식"과 "러너 무응답"의 구분 — 강제 종료 id=329 판별 절차 — 도 같은 문서에 있다)
 
 > 미매핑 CSN 가드 상세는 분리 문서로 이동했다: [hourly-issue-scheduler-guards.md](./hourly-issue-scheduler-guards.md)
 

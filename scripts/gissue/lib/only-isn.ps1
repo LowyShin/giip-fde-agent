@@ -16,12 +16,24 @@
 #   REVIEW/TESTED 의 재검증 쿨다운·회차 상한은 큐가 아니라 잡 루프의 기존 게이트가
 #   그대로 적용한다 — 이 판정은 그 앞단(큐 구성)까지만 책임진다.
 #
-# ⚠ 커플링: $script:GissueAutoOpsTitlePrefix 는 list-issues.js 의
-#   AUTO_OPS_TITLE_PREFIX 및 check-gissue-liveness.ps1 의 $title 과 반드시 동일해야
-#   한다(자동 감지 이슈 판정). 회귀 테스트(test-only-isn.ps1)가 list-issues.js 와의
-#   일치를 고정한다.
+# ⚠ 단일 출처(giip 7238): 자동 감지 제목의 정본은 `lib/ops-issue-title.json` 한 파일이다.
+#   예전에는 이 파일 / list-issues.js 의 AUTO_OPS_TITLE_PREFIX / check-gissue-liveness.ps1 의
+#   $title 이 각각 리터럴을 들고 있었고, 세 문자열의 일치를 회귀 테스트로만 잡았다 — 한쪽만
+#   고치면 **조용히** 큐 제외가 깨진다(감지 이슈가 큐로 다시 들어와 세션을 소모한다).
+#   지금은 JSON 을 읽는다. 회귀 테스트(test-ops-issue-title.ps1)가 "세 소비처가 같은 단일
+#   출처를 읽는다"를 고정한다(규칙 48 — 판정은 한 곳에만).
 
-$script:GissueAutoOpsTitlePrefix = '[OPS] gissue 처리 무소식 감지'
+# 폴백 리터럴 — JSON 이 없거나 깨졌을 때만 쓴다(파일을 못 읽으면 판정이 조용히 사라지면 안 된다).
+$script:GissueAutoOpsTitleFallback = '[OPS] gissue 처리 무소식 감지'
+$script:GissueAutoOpsTitlePrefix = $script:GissueAutoOpsTitleFallback
+try {
+    $opsTitleFile = Join-Path $PSScriptRoot 'ops-issue-title.json'
+    if (Test-Path -LiteralPath $opsTitleFile) {
+        $opsTitleJson = Get-Content -LiteralPath $opsTitleFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $opsTitleValue = "$($opsTitleJson.autoOpsTitlePrefix)".Trim()
+        if ($opsTitleValue) { $script:GissueAutoOpsTitlePrefix = $opsTitleValue }
+    }
+} catch { }
 
 # 자동 감지(무소식) 이슈 제목인가 — list-issues.js isAutoDetectionOpsTitle 과 동일 규칙
 # (제목 정확 일치 또는 그 접두사로 시작).
@@ -30,6 +42,33 @@ function Test-GissueAutoOpsTitle {
     $t = "$Title".Trim()
     if (-not $t) { return $false }
     return ($t -eq $script:GissueAutoOpsTitlePrefix -or $t.StartsWith($script:GissueAutoOpsTitlePrefix))
+}
+
+# ── 작업 큐에서 자동 감지 이슈를 제거한다 (giip 7238) ───────────────────────────────
+#
+# 왜 러너 쪽에서도 필요한가: 정본 list-issues.js 는 --queue 경로에서 이미 [OPS] 자동 감지
+#   이슈를 제외한다. 그러나 **큐를 DB 직접접속 SQL 로 뽑는 배포**(lowyworkenv 운영 러너)에는
+#   그 제외가 적용되지 않는다 — 즉 "감지 기록"이 그대로 작업 큐에 들어와 러너 세션 1회분을
+#   소모한다(큐 오염 2차 방어선이 배포마다 다르다).
+# ⇒ **큐를 만드는 쪽이 무엇이든** 같은 순수 판정으로 한 번 더 거른다(심층 방어).
+#
+# 순수 함수 — 파일·DB·네트워크 없음. 반환: @{ Kept = <배열>; Excluded = <배열> }
+#   Excluded 는 제외된 행(사유 확인용) — 호출부가 로그에 남긴다.
+function Select-GissueWorkQueueIssues {
+    param([AllowNull()][object[]]$Issues)
+    $kept = @()
+    $excluded = @()
+    foreach ($row in @($Issues)) {
+        if ($null -eq $row) { continue }
+        $title = ''
+        try { $title = "$($row.Title)" } catch { $title = '' }
+        if (Test-GissueAutoOpsTitle $title) {
+            $excluded += $row
+            continue
+        }
+        $kept += $row
+    }
+    return @{ Kept = $kept; Excluded = $excluded }
 }
 
 # 지정 이슈 1건의 조회에 쓸 **상태 목록**(순수 — 파일·DB·네트워크 없음).

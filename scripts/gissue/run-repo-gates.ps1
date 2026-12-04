@@ -120,7 +120,10 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 # 2026-11-29: slack-bot 회귀 테스트 스위트 게이트 결선 회귀 테스트 1건
 #   (test-slackbot-suite-gate.ps1, giip 6812 — 원본 6804) 추가 → 68 → 69.
 #   (실재 ps1 테스트 69건으로 2026-11-29 실측 — 신규 1건 반영 후 기대값과 정확히 일치(슬랙 0).)
-$ExpectedPs1TestCount = 69
+# 2026-12-04: 러너 자기 제한 시간 회귀 테스트 1건(test-runner-self-limit.ps1, giip 7238) +
+#   자동 감지 제목 단일 출처·큐 재진입 방어 회귀 테스트 1건(test-ops-issue-title.ps1, giip 7238) 추가 → 69 → 71.
+#   (실재 ps1 테스트 71건으로 2026-12-04 실측 — 신규 2건 반영 후 기대값과 정확히 일치(슬랙 0).)
+$ExpectedPs1TestCount = 71
 # 2026-11-30: 배포 대조(Deployment Parity) 검사기 회귀 테스트 1건
 #   (test-slackbot-deploy-parity.mjs, giip 6844) 커밋 편입 → mjs 11 → 12.
 #   이 파일은 giip #6713 세션 산출물이 **미커밋 상태로 워킹 트리에만** 남아 있던 잔재였다.

@@ -74,9 +74,14 @@ foreach ($r in @('CSN_MISMATCH', 'AUTO_OPS', 'NEEDS_DECISION', 'IN_PROGRESS_ACTI
     Assert-True ($note -match 'ONLYISN-SKIP' -and $note -match '1234' -and $note.Length -gt 30) "사유 $r 의 코멘트 문구가 만들어진다"
 }
 
-Write-Host '== [OPS] 접두사 커플링 (list-issues.js 와 일치) =='
+Write-Host '== [OPS] 접두사 단일 출처 (giip 7238) =='
+# 예전에는 "두 파일의 리터럴이 같은가"를 문자열 커플링으로 잡았다 — 한쪽만 고치면 **조용히**
+# 큐 제외가 깨졌다. 이제 정본은 lib/ops-issue-title.json 한 파일이고, 소비처는 그 파일을 읽는다.
 $listIssues = Get-Content -Raw -Encoding UTF8 (Join-Path $gissueRoot 'list-issues.js')
-Assert-True ($listIssues -match [regex]::Escape("const AUTO_OPS_TITLE_PREFIX = '$script:GissueAutoOpsTitlePrefix'")) 'lib 접두사가 list-issues.js 의 AUTO_OPS_TITLE_PREFIX 와 동일'
+$ssot = Get-Content -Raw -Encoding UTF8 (Join-Path $gissueRoot 'lib/ops-issue-title.json') | ConvertFrom-Json
+Assert-Eq $script:GissueAutoOpsTitlePrefix $ssot.autoOpsTitlePrefix 'lib 접두사가 단일 출처 값과 동일'
+Assert-True ($listIssues -match [regex]::Escape("require('./lib/ops-issue-title.json')")) 'list-issues.js 가 단일 출처를 require 한다'
+Assert-True ($listIssues -match [regex]::Escape('const AUTO_OPS_TITLE_PREFIX = OPS_ISSUE_TITLE_SOURCE.autoOpsTitlePrefix;')) 'list-issues.js 의 상수가 단일 출처에서 나온다'
 Assert-True (Test-GissueAutoOpsTitle '[OPS] gissue 처리 무소식 감지') '정확 일치 제목은 자동 감지'
 Assert-True (-not (Test-GissueAutoOpsTitle '')) '빈 제목은 자동 감지 아님'
 Assert-True (-not (Test-GissueAutoOpsTitle '일반 [OPS] 포함 제목')) '중간 포함은 자동 감지 아님'

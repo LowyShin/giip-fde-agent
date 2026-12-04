@@ -233,6 +233,16 @@ function Write-GissueAlert($msg) {
     } catch {}
 }
 
+# ── [giip 7238] 러너 시작 시각(UTC) ────────────────────────────────────────────────
+# **여기서 정의하는 이유**: 기동 초입의 자동 반영(자기 갱신) 구간이 무응답으로 멈췄을 때
+# "자기 제한 시간을 넘겼는지"를 판정하려면 시작 시각이 먼저 있어야 한다. 이전에는 이 값이
+# Phase 2 진입부 근처에서 정의돼 있었는데, 그 위치는 기동 초입보다 **뒤**다 — 즉 무응답이
+# 나는 구간에서는 판정 기준이 아직 없다(그래서 아무도 멈춤을 알아채지 못했다).
+# 기준은 프로세스 시작 시각이다(작업 스케줄러의 실행 제한도 프로세스 시작 시각 기준 —
+# §13-5 "모드와 설정값" 표의 근거와 동일).
+$script:RunnerStartedAtUtc = (Get-Date).ToUniversalTime()
+try { $script:RunnerStartedAtUtc = (Get-Process -Id $PID).StartTime.ToUniversalTime() } catch { }
+
 # ── [giip #6214] 자동 반영(자기 갱신) — 러너 기동 초입 ─────────────────────────────────
 # 배경: 사양서 §17-5 는 "러너는 시작 시 self-pull 로 에이전트 레포를 최신화한다"고 적어 있고,
 #   §11 은 "PR 머지 ≠ 스케줄러가 새 코드로 도는 것"을 운영 함정으로 못박았다. 그런데 **정본 러너에는
@@ -261,6 +271,9 @@ try {
     if (Test-Path -LiteralPath $codeSyncLib) { . $codeSyncLib; $script:GissueCodeSyncLibReady = $true }
     $runSummaryLib = Join-Path $Root 'lib/run-summary.ps1'
     if (Test-Path -LiteralPath $runSummaryLib) { . $runSummaryLib; $script:GissueRunSummaryLibReady = $true }
+    # [giip 7238] 자기 제한 시간(순수 로직) — 기동 초입 무응답을 사유가 남는 종료로 바꾼다.
+    $selfLimitLib = Join-Path $Root 'lib/runner-self-limit.ps1'
+    if (Test-Path -LiteralPath $selfLimitLib) { . $selfLimitLib }
 } catch {
     Write-Output "[WARN][CODE-SYNC] 라이브러리 로드 실패(무시하고 계속 — 자동 반영·기록 확장은 이번 실행에서 건너뜀): $($_.Exception.Message)"
 }
@@ -272,12 +285,50 @@ if (-not $FunctionsOnly -and $script:GissueCodeSyncLibReady) {
         $script:GissueCodeSync = [pscustomobject]@{
             Status = 'failed'; Reason = "예외: $($_.Exception.Message)"; RepoRoot = ''; Branch = ''
             ShaBefore = ''; ShaAfter = ''; ExecRoot = $Root; CopyResult = $null; FetchError = ''; MergeError = ''
+            TimedOut = $false; FetchTimeoutSec = 0; MergeTimeoutSec = 0
         }
         Write-Output "[WARN][CODE-SYNC] 자동 반영 예외(옛 코드로 계속): $($_.Exception.Message)"
     }
 }
 # 자동 반영 요약은 여기서 한 번만 만들어 시작 기록·종료 기록이 **같은 값**을 싣게 한다.
 try { if ($script:GissueCodeSyncLibReady) { $script:GissueCodeSyncSummary = Format-GissueCodeSyncSummary -Sync $script:GissueCodeSync } } catch { $script:GissueCodeSyncSummary = '없음' }
+
+# ── [giip 7238] 기동 초입 자기 제한 시간 — 강제 종료 대신 "사유가 남는 자발적 종료" ──────
+# 왜 여기서 끊는가(실측):
+#   자동 반영(자기 갱신)의 네트워크 git 호출이 멈추면 러너는 이 지점까지 **아무 처리 로그도
+#   남기지 못한 채** 멈춘다. CSN 별 처리 로그는 Phase 1 이후에만 적히므로, 감지기는 "모든 CSN 이
+#   동시에 침묵"(ALL_SILENT)으로 판정해 무소식 이슈를 등록하고, 러너 자신은 작업 스케줄러의
+#   2시간 실행 제한에 걸려 **외부에서 kill** 된다(사유가 남지 않는다).
+#   ⇒ 여기서 자기 한도를 확인하고, 넘었으면 사유를 경보 로그에 남기고 0 이 아닌 종료 코드로 끝낸다.
+#
+# 두 가지 한도를 함께 쓴다:
+#   ① 대기 구간 한도 — 네트워크 git 호출이 유한 타임아웃을 넘어 **무응답**으로 끊기면(=기다린 시간이
+#      자기 한도를 넘었다) 그 즉시 사유를 남기고 종료한다. 옛 코드로 계속하는 fail-open 과 다른
+#      처치다 — fail-open 은 "실패"에 대한 것이고, 무응답은 "이 PC 의 원격 git 접근이 막혔다"는
+#      사실이므로 계속하면 낡은 코드로 세션을 계속 도는 함정이 된다(§11).
+#   ② 러너 전체 한도 — 프로세스 시작부터 자기 한도를 넘긴 상태라면 어느 지점에서 멈췄든 같은 처치.
+$script:GissueSelfLimitGate = $null
+try {
+    if (Get-Command Invoke-GissueRunnerSelfLimitGate -ErrorAction SilentlyContinue) {
+        $script:GissueSelfLimitGate = Invoke-GissueRunnerSelfLimitGate -StartedAtUtc $script:RunnerStartedAtUtc -AlertLogPath $AlertLog
+    }
+} catch {
+    Write-Output "[WARN][SELF-LIMIT] 자기 제한 시간 판정 오류(무시하고 계속): $($_.Exception.Message)"
+}
+if ($script:GissueSelfLimitGate -and $script:GissueSelfLimitGate.Exceeded) {
+    Write-Output "[SELF-LIMIT] $($script:GissueSelfLimitGate.Reason)"
+    exit $script:GissueSelfLimitGate.ExitCode
+}
+if ($script:GissueCodeSync -and $script:GissueCodeSync.TimedOut) {
+    $timedOutSec = $script:GissueCodeSync.FetchTimeoutSec
+    if (-not $timedOutSec) { $timedOutSec = $script:GissueCodeSync.MergeTimeoutSec }
+    $why = ("기동 초입 자동 반영(자기 갱신)의 네트워크 git 호출이 자기 제한 시간({0}초)을 넘겨 " +
+            "중단됨 — 무응답 감지. 러너는 계속하지 않고 사유를 남기고 종료한다. " +
+            "원격 git 접근(네트워크·인증·자격 증명)이 막혔는지 확인한다.") -f $timedOutSec
+    try { Write-GissueAlert "[SELF-LIMIT] $why" } catch { }
+    Write-Output "[SELF-LIMIT] $why"
+    exit 3
+}
 
 # 설정에서 온 경로 문자열은 사람이 손으로 채우는 값이라, 채우지 않은 placeholder(`<...절대경로>`)나
 # 금지문자가 들어올 수 있다. 그런 값을 그대로 Test-Path 에 넘기면 PowerShell 이
@@ -1454,8 +1505,9 @@ try {
 } catch {
     Write-Output "[WARN][STALL-MARKER] 라이브러리 로드 실패(무시하고 계속 — stall 마커는 이번 실행에서 건너뜀): $($_.Exception.Message)"
 }
-$script:RunnerStartedAtUtc = (Get-Date).ToUniversalTime()
-try { $script:RunnerStartedAtUtc = (Get-Process -Id $PID).StartTime.ToUniversalTime() } catch { }
+# [giip 7238] 러너 시작 시각(UTC) 의 정의는 **위(기동 초입, 로그 함수 바로 아래)** 로 옮겼다 —
+#   기동 초입의 자기 제한 시간 판정이 이 값을 기준 삼아야 하기 때문이다(여기까지 오기 전에
+#   무응답이 나면 판정 기준이 없는 것이 바로 그 사고의 원인이었다).
 
 # ── 프로세스 트리 헬퍼 (이름을 빌트인과 겹치지 않게 지어 재귀 함정 회피) ──
 # [giip Docker/Linux 이식] Win32_Process(CIM)는 Windows 전용이라 pwsh/Linux 에는 provider 자체가
@@ -1687,6 +1739,18 @@ function Get-GissueIssueQueue($listIssuesScript, $csn, $accountsFile, $apiBase, 
         }
     } catch {
         Write-Output "[WARN] 이슈 큐 조회 실패(csn=$csn): $($_.Exception.Message)"
+    }
+    # ── [giip 7238] 자동 감지(무소식) 이슈는 "작업"이 아니라 "감지 기록"이다 ────────────────
+    # 큐에 들어와도 에이전트 세션 1회분을 소모해서는 안 된다(큐 오염 2차 방어선).
+    # 큐를 만드는 쪽이 무엇이든(API 경로 / DB 직접접속 SQL 경로) **같은 순수 판정**으로 한 번 더
+    # 거른다 — 판정 정본은 lib/only-isn.ps1 의 Select-GissueWorkQueueIssues(단일 출처, 규칙 48).
+    # 제외 사실은 호출부가 로그로 남기도록 스크립트 변수에 담아 둔다 — 이 함수 안에서 Write-Output 을
+    # 하면 반환 배열에 섞여 큐 행 개수가 틀어진다(그래서 여기서는 출력하지 않는다).
+    $script:GissueQueueExcludedAutoOps = @()
+    if ($issues.Count -gt 0) {
+        $sel = Select-GissueWorkQueueIssues -Issues $issues
+        $issues = @($sel.Kept)
+        $script:GissueQueueExcludedAutoOps = @($sel.Excluded)
     }
     # giip #1665/#2366: 호출부의 @(Get-GissueIssueQueue ...) 가 단일원소 언롤을 처리한다.
     # ,$issues(콤마 강제)는 다건일 때 호출부 @() 에서 배열이 원소1개로 붕괴하는 버그를 유발하므로 쓰지 않는다.
@@ -2829,6 +2893,11 @@ foreach ($csn in $map.PSObject.Properties.Name) {
         # 병합완료 REVIEW를 DONE 전환함으로써 claude 세션 배정budget 을 절약한다.
         Invoke-GissuePresweep $csn $workdir -DryRun
         $issueQueueDry = @(Get-GissueIssueQueue $ListIssuesScript $csn $GiipAccountsFile $ApiBase $reviewTestedMaxAgeHours)  # giip #1665: 방어적 @() 강제
+        # [giip 7238] 큐에서 제외된 자동 감지(무소식) 이슈를 로그로 남긴다 — 제외 사실이 안 보이면
+        # "방어가 동작하는지"를 확인할 수 없다(판정은 함수 안, 로그는 여기서 — 반환 배열 오염 방지).
+        if (@($script:GissueQueueExcludedAutoOps).Count -gt 0) {
+            Write-Output "[QUEUE-EXCLUDE] 자동 감지(무소식) 이슈 $(@($script:GissueQueueExcludedAutoOps).Count)건을 작업 큐에서 제외 — isn $(@($script:GissueQueueExcludedAutoOps | ForEach-Object { $_.Isn }) -join ',')"
+        }
         Write-Log $csn "[DryRun] 처리 대상 $($issueQueueDry.Count)건"
         if ($OnlyIsn -gt 0 -and $onlyIsnRow) {
             $inDryQ = @($issueQueueDry | Where-Object { "$($_.Isn)" -eq "$OnlyIsn" })
@@ -3223,6 +3292,17 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                 }
             } catch {
                 Write-Output "[WARN] 이슈 큐 조회 실패(csn=$csn): $($_.Exception.Message)"
+            }
+            # ── [giip 7238] 자동 감지(무소식) 이슈는 "작업"이 아니라 "감지 기록"이다 ────────────
+            # 큐에 들어와도 에이전트 세션 1회분을 소모해서는 안 된다(큐 오염 2차 방어선).
+            # 판정 정본은 lib/only-isn.ps1 의 Select-GissueWorkQueueIssues(단일 출처, 규칙 48).
+            # 제외 사실은 호출부가 로그로 남기도록 스크립트 변수에 담아 둔다 — 여기서 Write-Output 을
+            # 하면 반환 배열에 섞여 큐 행 개수가 틀어진다.
+            $script:GissueQueueExcludedAutoOps = @()
+            if ($issues.Count -gt 0) {
+                $sel = Select-GissueWorkQueueIssues -Issues $issues
+                $issues = @($sel.Kept)
+                $script:GissueQueueExcludedAutoOps = @($sel.Excluded)
             }
             return $issues
         }
@@ -4030,6 +4110,11 @@ ${function:Invoke-GissueEngine}
             }
         }
         $issueQueue = @(Get-GissueIssueQueue $listIssuesScript $csn $accountsFile $apiBase $reviewTestedMaxAgeHours)  # giip #1665: 방어적 @() 강제
+        # [giip 7238] 큐에서 제외된 자동 감지(무소식) 이슈를 로그로 남긴다 — 제외 사실이 안 보이면
+        # "방어가 동작하는지"를 확인할 수 없다(판정은 함수 안, 로그는 여기서 — 반환 배열 오염 방지).
+        if (@($script:GissueQueueExcludedAutoOps).Count -gt 0) {
+            Write-Output "[QUEUE-EXCLUDE] 자동 감지(무소식) 이슈 $(@($script:GissueQueueExcludedAutoOps).Count)건을 작업 큐에서 제외 — isn $(@($script:GissueQueueExcludedAutoOps | ForEach-Object { $_.Isn }) -join ',')"
+        }
         Write-Output "[QUEUE] CSN $csn 처리 대상 $($issueQueue.Count)건"
         # [giip 5544] 번호 지정 실행 — 큐를 지정 1건으로 교체한다. 판정은 lib/only-isn.ps1 정본.
         #   RUN 이면 큐 행을 재사용하거나(게이트를 이미 통과한 행) READY 경과 우회 행을 구성한다.
