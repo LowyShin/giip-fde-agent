@@ -3,10 +3,8 @@
 
 const { spawn } = require('child_process');
 const accounts = require('./claude-accounts');
-const minimax = require('./minimax-accounts');
 const gair = require('./gair-accounts');
 const { getAgentDir, BASE_DIR, PROJECTS_ROOT } = require('./config');
-const modelConfig = require('./model-config'); // giip-1063: 모델명 하드코딩 제거(중앙 설정)
 const costTracker = require('./cost-tracker');
 const batchPlanner = require('./batch-planner');
 
@@ -112,9 +110,9 @@ async function reAuthClaude(account = null) {
 // ── claude CLI (비동기 — 이벤트 루프 비차단) ──────────────────────────────────
 /**
  * Q&A 경로. giip-1063 변경점
- *  - Claude 폴백 모델을 `claude-opus-4-8` 로 하드코딩하지 않고 model-config(MODEL_QA)에서 읽는다.
  *  - opts.userText 가 주어지면 한 메시지 안의 독립 조회를 한 번에 처리하도록 배치 지시를 덧붙인다(3.8).
  *  - 호출마다 토큰/비용/재시도를 cost-tracker 에 기록한다.
+ *  - giip #6229: gair 단일 경로 — 직접 MiniMax·Claude 폴백은 제거했다(모델 고정·직접 폴백 없음).
  *
  * @param {string} prompt
  * @param {string} [workDir]
@@ -171,110 +169,43 @@ async function callClaude(prompt, workDir = BASE_DIR, opts = {}) {
     // SLACKBOT_QNA_ALL_PROJECTS=1 롤백 수단으로만 허용(다른 프로젝트 내용이 답변에 섞이는 것 방지).
     ...(qnaAllProjects() ? ['--add-dir', PROJECTS_ROOT] : []),
   ];
-  // 우선순위(사용자 지정, #5858): gair(라우터) → MiniMax → Claude 계정 풀.
-  // gair 는 모델을 고정하지 않는다(--model 미지정, ANTHROPIC_MODEL 제거) — 모델 선택은
-  // gair 의 JEV 판정 + 프로파일 매핑이 한다. 단 콘솔 shadow_mode=true 면 요청 모델이
-  // 그대로 쓰이므로, 실제 라우팅에는 해당 CSN 의 shadow_mode=false 설정이 필요하다.
-  // gair 실패(파생 실패·호출 오류·타임아웃)는 전부 기존 경로로 폴백한다(fail-soft).
+  // giip #6229 (Lowy님 지시 "전부 gair을 사용할 수 있게 해주고 gair을 실제 도입해줘"):
+  // Q&A 경로는 gair 단일 경로다 — 직접 MiniMax·Claude 폴백은 제거했다(giip 5858 의 fail-soft 폴백).
+  // gair 실패(계정 없음·쿨다운·호출 오류·타임아웃)는 우회하지 않고 오류로 표면화한다.
+  // gair 는 모델을 고정하지 않는다(--model 미지정, ANTHROPIC_MODEL 제거) — 모델 선택은 gair 의
+  // JEV 판정 + 프로파일 매핑이 한다. 단 콘솔 shadow_mode=true 면 요청 모델이 그대로 쓰므로,
+  // 실제 라우팅에는 해당 CSN 의 shadow_mode=false 설정이 필요하다.
   const gacct = await gair.resolve(opts.channelId || null);
-  if (gacct) {
-    console.log('[Bot] gair 경유로 실행(Q&A)');
-    const tg = Date.now();
-    let gresult = null;
-    let gerr = null;
-    try {
-      gresult = await spawnAsync('claude', [...baseArgs], {
-        cwd: workDir,
-        ...engineSpawnOpts(),
-        env: gair.envFor(gacct),
-        input: prompt,
-      });
-    } catch (e) { gerr = e; }
-    const gout = gresult ? (gresult.stdout || '').trim() : '';
-    logCost({
-      provider: 'gair', model: 'gair-routed', attempt: 1, duration_ms: Date.now() - tg,
-      status: gresult && gresult.status === 0 ? 'success' : 'failed', output_chars: gout.length,
-      ...(gresult ? (costTracker.parseUsageFromOutput(`${gresult.stdout || ''}\n${gresult.stderr || ''}`) || {}) : {}),
-    });
-    if (gresult && gresult.status === 0) return gout;
-    gair.noteFailure();
-    console.log(`[Bot] gair 실패 → MiniMax/Claude 폴백으로 전환${gerr ? ` (${gerr.message})` : ''}`);
+  if (!gacct) {
+    throw new Error('gair 경로 사용 불가 — 채널 계정(SK)·쿨다운·GAIR_CHAT 설정을 확인해 주세요 (직접 폴백은 #6229로 제거됨)');
   }
-
-  // MiniMax 시도 → 실패해야만 Claude 계정 풀로 폴백.
-  let mmExhausted = false;
-  const mm = minimax.resolve();
-  if (mm) {
-    console.log(`[Bot] MiniMax(${mm.model}) 로 실행(Q&A)`);
-    const t0 = Date.now();
-    const result = await spawnAsync('claude', [...baseArgs, '--model', mm.model], {
+  console.log('[Bot] gair 경유로 실행(Q&A)');
+  const tg = Date.now();
+  let gresult = null;
+  let gerr = null;
+  try {
+    gresult = await spawnAsync('claude', [...baseArgs], {
       cwd: workDir,
       ...engineSpawnOpts(),
-      env: minimax.envFor(mm),
+      env: gair.envFor(gacct),
       input: prompt,
     });
-    const out0 = (result.stdout || '').trim();
-    logCost({
-      provider: 'minimax', model: mm.model, attempt: 1, duration_ms: Date.now() - t0,
-      status: result.status === 0 ? 'success' : 'failed', output_chars: out0.length,
-      ...(costTracker.parseUsageFromOutput(`${result.stdout || ''}\n${result.stderr || ''}`) || {}),
-    });
-    if (result.status === 0) return out0;
-    const mmOut = `${result.stdout || ''}\n${result.stderr || ''}`;
-    if (minimax.isUsageLimit(mmOut)) minimax.noteUsageLimit();
-    mmExhausted = true;
-    console.log('[Bot] MiniMax 실패 → Claude 폴백으로 전환');
+  } catch (e) { gerr = e; }
+  const gout = gresult ? (gresult.stdout || '').trim() : '';
+  logCost({
+    provider: 'gair', model: 'gair-routed', attempt: 1, duration_ms: Date.now() - tg,
+    status: gresult && gresult.status === 0 ? 'success' : 'failed', output_chars: gout.length,
+    ...(gresult ? (costTracker.parseUsageFromOutput(`${gresult.stdout || ''}\n${gresult.stderr || ''}`) || {}) : {}),
+  });
+  if (gerr) {
+    gair.noteFailure();
+    throw new Error(`gair 호출 오류: ${gerr.message}`);
   }
-
-  // 계정 라우팅: weight 비율대로 계정 선택 → 한도면 다음 계정, 인증 만료면 1회 재인증
-  const maxTries = accounts.count() + 1; // 계정 수 + 인증 재시도 여유분
-  let authRetried = false;
-  for (let attempt = 0; attempt < maxTries; attempt++) {
-    const acct = accounts.pickAccount();
-    if (!acct) break; // 전 계정 쿨다운
-    const env = accounts.envFor(acct);
-    // giip-1063: Q&A 에 최상위 모델을 고정하지 않는다. MODEL_QA(기본 MODEL_FALLBACK_STANDARD).
-    const qaModel = modelConfig.qaModel();
-    const args = [...baseArgs, '--model', qaModel];
-
-    const t1 = Date.now();
-    const result = await spawnAsync('claude', args, {
-      cwd: workDir,
-      ...engineSpawnOpts(),
-      env,
-      input: prompt, // 프롬프트는 stdin 으로 (ENAMETOOLONG 회피)
-    }); // ETIMEDOUT 등은 그대로 throw
-
-    const out1 = (result.stdout || '').trim();
-    logCost({
-      provider: 'claude', model: qaModel, attempt: attempt + 1, duration_ms: Date.now() - t1,
-      status: result.status === 0 ? 'success' : 'failed', output_chars: out1.length,
-      fallback_from: mmExhausted ? 'minimax' : null,
-      ...(costTracker.parseUsageFromOutput(`${result.stdout || ''}\n${result.stderr || ''}`) || {}),
-    });
-    if (result.status === 0) return out1;
-
-    // 사용량 한도 → 해당 계정 쿨다운 후 다음 계정으로
-    // 한도 메시지("You've hit your weekly limit ...")는 stderr가 아니라 stdout에
-    // 찍히는 경우가 있어(giip-759) 두 스트림을 모두 확인한다.
-    const combinedOut = `${result.stdout || ''}\n${result.stderr || ''}`;
-    if (accounts.isUsageLimit(combinedOut)) {
-      accounts.noteUsageLimit(acct, combinedOut);
-      continue;
-    }
-    // 그 외 실패 — 인증 만료 여부 확인 후 자동 재인증 (계정별 1회)
-    if (!authRetried && !(await isClaudeAuthed(env))) {
-      authRetried = true;
-      const ok = await reAuthClaude(acct);
-      if (!ok) throw new Error(`claude(${acct.name}) 인증 재시도 실패 — CLAUDE_CONFIG_DIR=${acct.dir || 'default'} 로 \`claude auth login\` 실행 필요`);
-      continue;
-    }
-    throw new Error(`claude exit ${result.status}: ${(result.stderr || '').slice(0, 200)}`);
+  if (!gresult || gresult.status !== 0) {
+    gair.noteFailure();
+    throw new Error(`gair 호출 실패 (exit ${gresult ? gresult.status : 'n/a'}): ${((gresult && gresult.stderr) || '').slice(0, 200)}`);
   }
-
-  if (mmExhausted) throw new Error('claude 호출 실패 — MiniMax + Claude 전 계정/재시도 소진');
-
-  throw new Error('claude 호출 실패 — 모든 계정/재시도 소진');
+  return gout;
 }
 
 module.exports = { qnaAllProjects, engineTimeoutMs, engineHeartbeatMs, engineSpawnOpts, spawnAsync, isClaudeAuthed, reAuthClaude, callClaude };

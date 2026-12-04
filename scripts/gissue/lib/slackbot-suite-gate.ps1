@@ -44,7 +44,8 @@ $script:SlackBotSuiteDir = 'slack-bot/tests'
 
 # 기대 파일 수(하한선). 새 스위트 파일을 추가하면 이 수를 올린다.
 #   2026-11-29: slack-bot 회귀 테스트 스위트 신규 결선(giip 6812) → 8건(실재 파일 수에 고정).
-$script:SlackBotSuiteExpectedCount = 8
+#   2026-12-04: giip 7248 (giip-fde-agent/slack-bot gair 2축 괴리 해소) → 9건.
+$script:SlackBotSuiteExpectedCount = 9
 
 # 테스트 파일 확장자 — `*.test.js` 만 스위트 파일로 본다.
 $script:SlackBotSuitePattern = '*.test.js'

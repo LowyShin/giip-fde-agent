@@ -136,10 +136,11 @@ $ExpectedMjsTestCount = 12
 # slack-bot 회귀 테스트 스위트 기대 건수 (단계 5 — giip 6812, 원본 6804).
 #   PR #595(giip #6766) 가 추가한 `slack-bot/tests/csn-lang-cache.test.js` 는 어디에도 자동 실행되지
 #   않았다 — 게이트가 돌리는 회귀 테스트는 scripts/gissue/tests/test-*.ps1·test-*.mjs 뿐이고
-#   `slack-bot/tests/*.test.js`(8파일 · 100케이스)는 CI 에 결선돼 있지 않았다.
+#   `slack-bot/tests/*.test.js` 는 CI 에 결선돼 있지 않았다.
 #   → "환경파일 영속화 계약"이 재발해도 CI 가 잡지 못하는 공백. 이 수로 하한선을 둔다.
-#   (실재 slack-bot/tests/*.test.js 8건으로 2026-11-29 실측 — 기대값과 정확히 일치(슬랙 0).)
-$ExpectedSlackBotTestFileCount = 8
+#   (giip 7248 — giip-fde-agent/slack-bot gair 2축 괴리 해소로 `slack-bot/tests/gair-accounts.test.js` 추가.
+#    실재 slack-bot/tests/*.test.js 9건으로 2026-12-04 실측 — 기대값과 정확히 일치(슬랙 0).)
+$ExpectedSlackBotTestFileCount = 9
 
 function Write-Gate([string]$Message) {
     Write-Output ("[REPO-GATE] " + $Message)
