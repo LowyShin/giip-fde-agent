@@ -195,6 +195,46 @@ function Get-SvcGuardProcessCount {
     }
 }
 
+function Get-SvcGuardProcessStartStats {
+    param([string]$SinceUtc)
+    # 이전 샘플 이후 **시작된** 프로세스 수(생성량).
+    # 왜 전체 프로세스 수의 순증감(net) 이 아니라 생성량인가:
+    #   순증감은 생성과 종료가 서로 상쇄된다. 프로그램이 많이 실행돼도 그만큼 동시에 종료되면
+    #   순증감은 0 근처에 머물러 "얼마나 많이 실행됐는지" 를 알려주지 못한다.
+    #   생성량은 StartTime 기준으로 재기동 이후 새로 뜬 프로세스만 센다.
+    # 한계(정직하게 기록한다):
+    #   - 샘플 사이에 시작했고 **이미 종료된** 프로세스는 잡히지 않는다(점 측정 한계).
+    #     그것까지 잡으려면 Security 4688 감사 이벤트가 필요하며 그건 -UseSecurityAuditCount 경로다.
+    #   - StartTime 을 못 읽는 프로세스(타 계정 소유)는 created 에서 빠진다 → 그 수를 함께 남긴다.
+    #     (created 는 결측이 있을 수 있는 값임을 로그에서 확인 가능하게 만든다)
+    $stats = [ordered]@{ created = $null; unreadable = 0; scanned = 0 }
+    if (-not $SinceUtc) { return $stats }
+    try {
+        $sinceLocal = [datetime]::Parse($SinceUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime()
+    } catch {
+        return $stats
+    }
+    $created = 0
+    $unreadable = 0
+    $scanned = 0
+    try {
+        foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+            $scanned++
+            try {
+                if ($p.StartTime -gt $sinceLocal) { $created++ }
+            } catch {
+                $unreadable++
+            }
+        }
+    } catch {
+        return $stats
+    }
+    $stats.created = $created
+    $stats.unreadable = $unreadable
+    $stats.scanned = $scanned
+    return $stats
+}
+
 function Get-SvcGuardProcessCreateEventCount {
     param([string]$SinceUtc)
     # Security 4688(프로세스 생성) — 감사정책이 켜져 있어야 이벤트가 쌓인다. 꺼져 있으면 null.
@@ -277,6 +317,16 @@ if ($servicePid -le 0) {
 $mem = Get-SvcGuardMemory -ProcessId $servicePid
 $processCount = Get-SvcGuardProcessCount
 
+# 직전 샘플 시각 — 프로세스 "생성량" 을 세는 기준점.
+$prevSampleUtc = $null
+if ($null -ne $state.samples -and @($state.samples).Count -gt 0) {
+    $lastSample = @($state.samples)[(@($state.samples).Count - 1)]
+    if ($lastSample -and $lastSample.PSObject.Properties.Name -contains 't') {
+        $prevSampleUtc = [string]$lastSample.t
+    }
+}
+$startStats = Get-SvcGuardProcessStartStats -SinceUtc $prevSampleUtc
+
 # 기준선 = 최근 N개 샘플의 최솟값. 순간 급증(값이 순간적으로 2배)은 최솟값에 반영되지 않는다.
 $samples = @($state.samples)
 if ($null -ne $mem.privateBytesMB) {
@@ -300,6 +350,7 @@ $deltaCount = $null
 $deltaMinutes = $null
 $growthMBPerHour = $null
 $growthMBPerNewProcess = $null
+$createdCount = $null
 if ($null -ne $prev) {
     if ($null -ne $mem.privateBytesMB -and $null -ne $prev.mb) {
         $deltaMB = [math]::Round(([double]$mem.privateBytesMB - [double]$prev.mb), 2)
@@ -307,6 +358,8 @@ if ($null -ne $prev) {
     if ($null -ne $processCount -and $null -ne $prev.pc) {
         $deltaCount = [int]$processCount - [int]$prev.pc
     }
+    # 생성량(새로 시작된 프로세스 수) — 순증감(deltaProcessCount)과 구분된다.
+    $createdCount = $startStats.created
     try {
         $prevTime = [datetime]::Parse([string]$prev.t, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
         $deltaMinutes = [math]::Round(($nowUtc - $prevTime).TotalMinutes, 2)
@@ -315,8 +368,10 @@ if ($null -ne $prev) {
         }
     } catch {
     }
-    if ($null -ne $deltaMB -and $null -ne $deltaCount -and $deltaCount -gt 0) {
-        $growthMBPerNewProcess = [math]::Round(($deltaMB / $deltaCount), 4)
+    # MB/새 프로세스 — 분모는 "생성량" 이다. 순증감(net)은 생성과 종료가 상쇄돼 0 근처가 되므로
+    # 분모로 쓰면 가설(실행 프로그램 수에 비례해 메모리가 쌓이는가)을 판정할 수 없다.
+    if ($null -ne $deltaMB -and $null -ne $createdCount -and $createdCount -gt 0) {
+        $growthMBPerNewProcess = [math]::Round(($deltaMB / $createdCount), 4)
     }
 }
 
@@ -405,6 +460,8 @@ $record = [ordered]@{
     systemProcessCount        = $processCount
     deltaPrivateBytesMB       = $deltaMB
     deltaProcessCount         = $deltaCount
+    processCreatedCount       = $createdCount
+    processStartTimeUnreadableCount = $startStats.unreadable
     deltaMinutes              = $deltaMinutes
     growthMBPerHour           = $growthMBPerHour
     growthMBPerNewProcess     = $growthMBPerNewProcess
@@ -427,7 +484,7 @@ Write-SvcGuardLog -Record $record
 $state.samples = $samples
 Save-SvcGuardState -Path $StateFile -State $state
 
-Write-Output ("[svcguard] {0} privateBytes={1}MB baseline={2}MB threshold={3}MB processCount={4} growth={5}MB/h restart={6} ({7})" -f `
-    $ServiceName, $mem.privateBytesMB, $baselineMB, $ThresholdMB, $processCount, $growthMBPerHour, $restartTriggered, $blockedReason)
+Write-Output ("[svcguard] {0} privateBytes={1}MB baseline={2}MB threshold={3}MB processCount={4} created={5} growth={6}MB/h restart={7} ({8})" -f `
+    $ServiceName, $mem.privateBytesMB, $baselineMB, $ThresholdMB, $processCount, $createdCount, $growthMBPerHour, $restartTriggered, $blockedReason)
 
 exit 0

@@ -66,9 +66,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\svcguard\restart-ser
 | `workingSetMB` | 호스팅 프로세스의 WorkingSet (MB) |
 | `baselinePrivateBytesMB` | **기준선** = 최근 N개 샘플의 최솟값 (아래 참고) |
 | `systemProcessCount` | 시스템 전체 프로세스 수 |
-| `deltaPrivateBytesMB` / `deltaProcessCount` | 직전 샘플 대비 메모리·프로세스 수 변화 |
+| `deltaPrivateBytesMB` / `deltaProcessCount` | 직전 샘플 대비 메모리·**프로세스 총수의 순증감** 변화 |
+| `processCreatedCount` | 직전 샘플 이후 **새로 시작된** 프로세스 수(생성량) — 가설 판정의 분모 |
+| `processStartTimeUnreadableCount` | `StartTime` 을 못 읽은 프로세스 수 — 생성량의 결측 규모 |
 | `growthMBPerHour` | 직전 샘플 대비 **증가 속도(MB/시간)** |
-| `growthMBPerNewProcess` | 프로세스 수 증가 대비 증가량 (MB/프로세스) |
+| `growthMBPerNewProcess` | **새 프로세스 1개당** 증가량 (MB/새 프로세스) — 분모는 `processCreatedCount` |
 | `processCreateEventCount` | Security 4688(프로세스 생성 이벤트) 카운트 — `-UseSecurityAuditCount` opt-in, 기본 off |
 | `restartEligible` / `restartTriggered` / `restartBlockedReason` | 재기동 판정 결과 |
 | `privateBytesBeforeRestartMB` / `privateBytesAfterRestartMB` | 재기동 직전·직후 값 |
@@ -102,35 +104,54 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\svcguard\restart-ser
 
 가설: *이 서비스는 실행된 프로그램(프로세스) 수에 비례해 상주 메모리를 누적한다.*
 
-### ① 프로세스 수가 늘 때 증가 속도도 오르는가
+### 0. 먼저 알아야 할 지표 구분 — 순증감(net) vs 생성량(created)
+
+| 필드 | 뜻 | 가설 판정에 쓰나 |
+|---|---|---|
+| `systemProcessCount` | 그 시점에 살아있는 프로세스 총수 | 참고 |
+| `deltaProcessCount` | 총수의 **순증감** (이번 샘플 − 직전 샘플) | **쓰지 않는다** |
+| `processCreatedCount` | 직전 샘플 이후 **새로 시작된** 프로세스 수 | **이게 분모** |
+| `processStartTimeUnreadableCount` | `StartTime` 을 못 읽은 프로세스 수 (권한 부족 등) | 결측 규모 확인 |
+
+순증감(`deltaProcessCount`)은 생성과 종료가 서로 상쇄된다. 프로그램이 100개 실행되고 100개가
+동시에 끝나면 순증감은 0 근처에 머물러 "얼마나 많이 실행됐는지"를 알려주지 못한다.
+가설의 분모는 **생성량**(`processCreatedCount`) 이어야 한다. `growthMBPerNewProcess` 도
+이 생성량을 분모로 쓴다(분모가 0 이면 `null` 로 기록된다).
+
+`processStartTimeUnreadableCount` 가 0 이 아니면 생성량은 결측이 있는 값이므로
+비례 판정 전에 그 규모를 함께 본다.
+
+### ① 생성량이 많을 때 증가 속도도 오르는가
 
 ```powershell
 $rows = Get-Content .\scripts\svcguard\logs\svcguard-<서비스>.jsonl |
     ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.mode -eq 'sample' -and $null -ne $_.growthMBPerHour }
 $rows | Sort-Object growthMBPerHour -Descending |
-    Select-Object -First 20 timestampUtc, privateBytesMB, systemProcessCount, deltaProcessCount, growthMBPerHour |
+    Select-Object -First 20 timestampUtc, privateBytesMB, systemProcessCount, processCreatedCount, growthMBPerHour, growthMBPerNewProcess |
     Format-Table -AutoSize
 ```
 
-- `deltaProcessCount` 가 큰 샘플에서 `growthMBPerHour` 도 크면 **비례 가설과 일치**한다.
-- `deltaProcessCount` 가 작거나 음수인데 `growthMBPerHour` 가 크면 → 프로세스 수와 무관한
+- `processCreatedCount` 가 큰 샘플에서 `growthMBPerHour` 도 크면 **비례 가설과 일치**한다.
+- `processCreatedCount` 가 0 인데 `growthMBPerHour` 가 크면 → 프로세스 실행과 무관한
   다른 원인(내부 캐시·누수·배증)을 의심한다.
 
-### ② 프로세스 수 구간별 평균 증가 속도
+### ② 생성량 구간별 평균 증가 속도
 
 ```powershell
-$rows | Group-Object { [math]::Floor($_.systemProcessCount / 20) * 20 } | ForEach-Object {
+$rows | Where-Object { $null -ne $_.processCreatedCount } | Group-Object {
+    [math]::Floor($_.processCreatedCount / 5) * 5
+} | ForEach-Object {
     [pscustomobject]@{
-        프로세스수구간 = $_.Name
+        생성량구간     = $_.Name
         표본수        = $_.Count
         평균증가속도  = [math]::Round((($_.Group | Measure-Object growthMBPerHour -Average).Average), 3)
-        평균MBper프로세스 = [math]::Round((($_.Group | Measure-Object growthMBPerNewProcess -Average).Average), 4)
+        평균MBper새프로세스 = [math]::Round((($_.Group | Measure-Object growthMBPerNewProcess -Average).Average), 4)
     }
-} | Sort-Object { [int]$_.프로세스수구간 } | Format-Table -AutoSize
+} | Sort-Object { [int]$_.생성량구간 } | Format-Table -AutoSize
 ```
 
-프로세스 수 구간이 올라갈수록 평균 증가 속도가 단조 증가하면 비례 가설이 지지된다.
+생성량 구간이 올라갈수록 평균 증가 속도가 단조 증가하면 비례 가설이 지지된다.
 
 ### ③ 재기동이 실제로 메모리를 내리는지
 
@@ -143,6 +164,9 @@ $rows | Group-Object { [math]::Floor($_.systemProcessCount / 20) * 20 } | ForEac
 
 Security 4688 기록이 켜져 있는 환경에서만 잡힌다. 감사 정책(계정 잠금 이벤트 감사 포함)을
 먼저 켜고, 러너를 `-UseSecurityAuditCount` 로 실행한다.
+이 경로는 **샘플 사이에 시작했고 이미 종료된** 프로세스까지 세므로 `processCreatedCount` 보다
+완전한 생성량이다. 감사 로그에 접근할 수 없는 환경(권한 부족)에서는 `processCreatedCount` 가
+대체 지표다.
 
 ## 주의사항
 
