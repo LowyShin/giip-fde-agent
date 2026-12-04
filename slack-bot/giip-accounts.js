@@ -60,6 +60,22 @@ function isConnected(channelId) {
 }
 
 /**
+ * gair 전용 서비스 계정(.secrets 최상위 gairService 항목) 해석.
+ * 채널에 매핑된 계정이 없을 때 gair 호출 토큰(SK) 대신 쓸 계정이다 —
+ * gair 라우팅 전용으로 프로비저닝한 개인 계정(login_id + SK + csn)을 여기에 둔다.
+ * 없으면 null(=폴백 없음).
+ */
+function resolveGairService() {
+  const cfg = load();
+  const acct = cfg.gairService || null;
+  if (acct && acct.login_id && acct.sk) {
+    const base = cfg.GIIP_API_BASE || process.env.GIIP_API_BASE || DEFAULT_API_BASE;
+    return { login_id: acct.login_id, sk: acct.sk, csn: acct.csn ?? null, apiBase: base };
+  }
+  return null;
+}
+
+/**
  * 대화로 계정 설정/변경 → 파일 영속화. channelId 없거나 asDefault=true 면 default 갱신.
  */
 function setAccount(channelId, { login_id, sk, csn } = {}, asDefault = false) {
@@ -77,4 +93,4 @@ function setAccount(channelId, { login_id, sk, csn } = {}, asDefault = false) {
   return acct;
 }
 
-module.exports = { load, save, resolve, isConnected, setAccount, apiBase, ACCOUNTS_FILE };
+module.exports = { load, save, resolve, isConnected, resolveGairService, setAccount, apiBase, ACCOUNTS_FILE };
