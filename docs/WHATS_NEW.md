@@ -6,9 +6,12 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-04**
+**기준일 (as of): 2026-12-05**
 
 ---
+
+## 2026-12-05
+- **slack-bot 기본 채팅을 gair 단일 경로로 통일한다 — 참조 원본을 실제 배포 트리와 같은 인증·폴백 구조로 동기화 (giip 5858)** — 참조 원본과 실제 배포 트리가 각자 갖고 있던 gair 경로가 **2축으로 갈라진** 상태였다(인증: 키 파생 + 함수키 헤더 vs 키 단독 / 폴백: gair → 직접 제공자 폴백 vs gair 단일 경로). 한쪽만 고치면 봇이 조용히 다른 경로로 도망간다. ⇒ **①** gair 호출 토큰을 **키 단독**으로 바꿔 키 파생과 함수키 헤더를 제거한다(라우터가 키를 먼저 해석하고 함수키는 더 이상 쓰지 않는다) · **②** 채널에 매핑된 계정이 없으면 gair 전용 서비스 계정으로 한 번 더 시도한다 · **③** Q&A 폴백을 없애 **gair 단일 경로**로 만든다 · **④** 새 회귀 테스트 9케이스를 추가하고 저장소 게이트의 스위트 기대 파일 수를 8 → 9 로 갱신한다. → [gair 계정 모듈](../slack-bot/gair-accounts.js) · [채팅 경로](../slack-bot/claude-cli.js) · [회귀 테스트](../slack-bot/tests/gair-accounts.test.js) · [검증 절차 노트](../.agent/k_layer/notes/KNOW-064_reference_copy_and_deploy_tree_routing_change_verification.md)
 
 ## 2026-12-04
 - **러너가 기동 초입에서 멈춰 2시간 실행 제한으로 kill 당해 "무소식"으로 오인되던 사고를 막는다 — 자기 제한 시간 도입 + 자동 감지 제목 단일 출처화 (giip 7238)** — 러너는 기동 초입의 자동 반영(자기 갱신) 에서 `git fetch`/`git merge` 를 호출하는데 **타임아웃이 없어** 멈추면 어떤 처리 로그도 남기지 못한 채 작업 스케줄러의 2시간 실행 제한(id=329) 으로 **외부에서 kill** 된다 → 감지기는 "모든 CSN 이 동시에 침묵"(ALL_SILENT) 으로 오인해 무소식 이슈를 등록하고, 러너가 왜 멈췄는지에 대한 단서는 아무것도 남지 않았다(2026-12 실측 36.8h). ⇒ **①** 네트워크에 닿는 git 호출에만 유한 타임아웃(`GitNet`, 기본 300초)을 걸고 **②** 러너 전체 자기 제한 시간(기본 105분, `GISSUE_RUNNER_SELF_LIMIT_MIN`)을 두어 초과 시 **사유를 경보 로그에 남기고 종료 코드 3 으로 자발 종료**한다 — 강제 종료 대신 "사유가 남는 종료". **③** 자동 감지 제목의 정본을 `lib/ops-issue-title.json` 한 파일로 모으고(소비처가 세 곳이 각자 리터럴을 들고 있어 한쪽만 고치면 **큐 제외가 조용히** 깨졌다) **④** 러너 층에 큐 재진입 방어를 넣어 감지 기록이 에이전트 세션 1회분을 소모하지 않게 한다. → [절차 문서 §16-2](../docs/60-operations/hourly-issue-scheduler-runtime.md) · [자기 제한 시간 정본](../scripts/gissue/lib/runner-self-limit.ps1) · [회귀 테스트](../scripts/gissue/tests/test-runner-self-limit.ps1)
