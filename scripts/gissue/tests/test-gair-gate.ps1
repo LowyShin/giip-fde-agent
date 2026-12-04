@@ -55,12 +55,13 @@ try {
     Check 'B5 Active 계획은 gair 베이스 URL 을 쓴다' ($p.BaseUrl -match '/api/gair$') ''
     $p = Get-GissueJudgeGairPlan -AkResolver { param($c) '' }
     Check 'B6 허용 CSN + AK 실패면 Required 인 채로 비활성(직접 폴백 금지 상태)' ($p.Required -and -not $p.Active) ''
+    # [giip 6268] 함수 키는 쓰지 않는다 — env 에 있어도 커스텀 헤더에 싣지 않는다(SK 만으로 인증).
     $env:GAIR_FUNCTION_KEY = 'fk-dummy'
     $p = Get-GissueJudgeGairPlan -AkResolver { param($c) 'ak-dummy' }
-    Check 'B7 GAIR_FUNCTION_KEY 가 있으면 커스텀 헤더에 실린다' ($p.CustomHeaders -like 'x-functions-key:*') ''
+    Check 'B7 GAIR_FUNCTION_KEY 가 env 에 있어도 커스텀 헤더에 싣지 않는다(함수 키 제거, giip 6268)' (-not $p.CustomHeaders) ''
     Remove-Item Env:GAIR_FUNCTION_KEY -ErrorAction SilentlyContinue
     $p = Get-GissueJudgeGairPlan -AkResolver { param($c) 'ak-dummy' }
-    Check 'B8 함수 키가 없으면 헤더를 싣지 않는다' (-not $p.CustomHeaders) ''
+    Check 'B8 함수 키 없이도 Active(SK 단독 토큰으로 호출)' ($p.Active -and -not $p.CustomHeaders) ''
 
     # ── C. 소스 배선 점검 ────────────────────────────────────────────────────
     $runnerSrc = Get-Content -LiteralPath (Join-Path $gissueDir 'run-gissue-claude.ps1') -Raw -Encoding UTF8
@@ -70,6 +71,12 @@ try {
     $auditSrc = Get-Content -LiteralPath (Join-Path $gissueDir 'gissue-audit-lib.ps1') -Raw -Encoding UTF8
     Check 'C4 감사 라이브러리에 판정 계획 함수가 있다' ($auditSrc -match 'function Get-GissueJudgeGairPlan') ''
     Check 'C5 판정이 gair 경유 로그를 남긴다' ($auditSrc -match '\[GAIR\] 판정 gair 경유') ''
+    # [giip 6268] 함수 키 경로가 소스에서 실제로 사라졌는지 배선 단위로 확인한다 —
+    #   "코드가 존재한다" 만으론 부족하므로 **0건** 을 단언한다(잔재가 있으면 FAIL).
+    Check 'C6 판정 라이브러리가 함수 키 env 를 읽지 않는다' ($auditSrc -notmatch 'GAIR_FUNCTION_KEY') '판정 라이브러리에 함수 키 참조가 남아 있다'
+    Check 'C7 러너가 함수 키 헤더를 주입하지 않는다' ($runnerSrc -notmatch 'x-functions-key') '러너에 함수 키 헤더 주입이 남아 있다'
+    Check 'C8 러너가 SK 해석 라이브러리(gair-sk.ps1)를 적재한다' ($runnerSrc -match 'lib/gair-sk\.ps1') ''
+    Check 'C9 판정 라이브러리가 SK 해석 라이브러리(gair-sk.ps1)를 적재한다' ($auditSrc -match 'lib/gair-sk\.ps1') ''
 
     # ── D. 판정 함수 레벨: 필수인데 AK 를 못 구하면 직접 호출로 새지 않는다 ──
     # 가짜 CSN 이라 get-ak.sh 가 계정을 찾지 못해 AK 파생이 실패하는 것이 확정적이다
