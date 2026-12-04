@@ -2970,6 +2970,11 @@ foreach ($csn in $map.PSObject.Properties.Name) {
         #   않으므로, 여기서 경로만 넘겨 닷소싱해야 한다(본문 인라인 금지 — 같은 판정을 회귀 테스트가 못 쓴다).
         . (Join-Path $root 'lib/timebox-status-guard.ps1')
 
+        # [giip 6268] gair 호출 토큰(= CSN 의 SK) 해석 정본(lib/gair-sk.ps1). 잡은 별도 프로세스라
+        #   여기서 닷소싱한다 — 엔진(Get-GissueGairApiKey)과 판정(gissue-audit-lib.ps1
+        #   Resolve-GissueJudgeGairAk)이 같은 함수를 써야 계정 파일 해석이 갈라지지 않는다.
+        . (Join-Path $root 'lib/gair-sk.ps1')
+
         # [ENCODING][giip #1073] watchdog 코멘트 안전 등록 헬퍼 — giipfaw API 경유(DB 직접 접근 불필요).
         # watchdog note 들은 모두 한글을 포함한다. 커맨드라인 인자로 직접 넘기면 무인(headless) 실행
         # 체인에서 시스템 기본 코드페이지 파싱을 타서 mojibake 가 될 수 있다(giip #581 → #1030 재발,
@@ -3085,7 +3090,9 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                     $qaPrevBase = $env:ANTHROPIC_BASE_URL; $qaPrevKey = $env:ANTHROPIC_API_KEY; $qaPrevHeaders = $env:ANTHROPIC_CUSTOM_HEADERS
                     $env:ANTHROPIC_BASE_URL = $GairBaseUrl
                     [Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', $GairApiKey)
-                    $env:ANTHROPIC_CUSTOM_HEADERS = if ($env:GAIR_FUNCTION_KEY) { "x-functions-key: $($env:GAIR_FUNCTION_KEY)" } else { $null }
+                    # [giip 6268] 함수 키 미사용 — gair 인증은 SK 단독이다. 상속 헤더만 비운다
+                    #   (호스트 함수 키는 어디에도 저장·전송하지 않는다).
+                    $env:ANTHROPIC_CUSTOM_HEADERS = $null
                     try {
                         $qaOutput = ($qaPrompt | & claude -p --allowedTools Read --add-dir $Workdir 2>&1 | Out-String).Trim()
                     } finally {
@@ -3344,12 +3351,11 @@ foreach ($csn in $map.PSObject.Properties.Name) {
             $env:ANTHROPIC_API_KEY = $useApiKey
             $env:CLAUDE_CODE_MAX_CONTEXT_TOKENS = $MinimaxContextTokens
             if ($NoFixedModel) {
-                # gair 는 Azure Function(authLevel=function)일 수 있다 — 함수 키가 호스트 env 에 있으면
-                # 커스텀 헤더로 실어 보낸다(slack-bot/gair-accounts.js 와 동일). 키가 없으면 헤더를 싣지
-                # 않는다. 실패 시 후처리는 호출측(Invoke-GissueEngine)이 정한다 — gair 필수 세션은 직접
-                # 폴백 없이 오류로 표면화하고(giip #6229), 그 외 세션은 기존 경로로 폴백한다(fail-soft).
-                if ($env:GAIR_FUNCTION_KEY) { $env:ANTHROPIC_CUSTOM_HEADERS = "x-functions-key: $($env:GAIR_FUNCTION_KEY)" }
-                else { $env:ANTHROPIC_CUSTOM_HEADERS = $null }
+                # [giip 6268] 함수 키 미사용 — gair 라우터는 authLevel=anonymous 이고 인증은 SK 단독이다.
+                #   호스트 함수 키를 읽지도 보내지도 않으며, 상속된 커스텀 헤더만 비운다.
+                #   실패 시 후처리는 호출측(Invoke-GissueEngine)이 정한다 — gair 필수 세션은 직접
+                #   폴백 없이 오류로 표면화하고(giip #6229), 그 외 세션은 기존 경로로 폴백한다(fail-soft).
+                $env:ANTHROPIC_CUSTOM_HEADERS = $null
             }
             # [giip #5449] 실행 모델 주입 — 엔진은 자기 모델을 알 수 없다. 러너(호스트)만 알기 때문에
             # 프롬프트 맨 앞에 실제 모델명을 붙여 주입한다(코멘트에 모델을 표기하도록 지시).
@@ -3408,7 +3414,8 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                         $judgePrevBase = $env:ANTHROPIC_BASE_URL; $judgePrevKey = $env:ANTHROPIC_API_KEY; $judgePrevHeaders = $env:ANTHROPIC_CUSTOM_HEADERS
                         $env:ANTHROPIC_BASE_URL = $judgeGairBase
                         [Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', $judgeGairKey)
-                        $env:ANTHROPIC_CUSTOM_HEADERS = if ($env:GAIR_FUNCTION_KEY) { "x-functions-key: $($env:GAIR_FUNCTION_KEY)" } else { $null }
+                        # [giip 6268] 함수 키 미사용 — SK 단독 인증. 상속 헤더만 비운다.
+                        $env:ANTHROPIC_CUSTOM_HEADERS = $null
                         try {
                             $judgeOutput = $judgePrompt | & claude -p --tools="" --setting-sources="" 2>&1
                             $judgeExit = $LASTEXITCODE
@@ -3891,9 +3898,25 @@ foreach ($csn in $map.PSObject.Properties.Name) {
             return @(ConvertTo-GissueJsonArray $raw).Count
         }
 
-        # [giip #5671] CSN 의 SK → AK 파생 — 정본 경로 scripts/gissue/get-ak.sh <csn> --json (AdminGetAK).
-        #   AK/SK 는 어떤 출력·로그에도 남기지 않는다(반환값으로만 쓴다).
+        # [giip 6268, 2026-11-25] 정정: 종전 CSN 의 SK → AK 파생(get-ak.sh, AdminGetAK)은 대조 프로브에서
+        #   503 이라(SK 단독 200) **CSN 의 SK 를 그대로** 돌려준다. 같은 해석 함수를 판정 쪽
+        #   (gissue-audit-lib.ps1 Resolve-GissueJudgeGairAk)과 공유한다(lib/gair-sk.ps1).
+        #   함수명·시그니처·호출부는 그대로 둔다(호출부 호환). SK 값은 어떤 출력·로그에도 남기지 않는다.
+        #   -BashExePath/-RootPath 는 더 쓰지 않지만 시그니처를 유지한다(호출부 호환).
         function Get-GissueGairApiKey {
+            param([string]$BashExePath, [string]$Csn, [string]$RootPath)
+            if (-not (Test-Path function:\Get-GissueGairSkForCsn)) { return '' }
+            # 계정 파일 경로는 러너의 정본(잡 파라미터 $accountsFile = 러너의 $GiipAccountsFile)을 그대로 넘긴다 —
+            # lib/gair-sk.ps1 의 기본 경로와 **같은 실제 파일**이어야 계정 해석이 갈라지지 않는다.
+            # (빈 값이면 헬퍼가 env GIIP_ACCOUNTS_FILE → 저장소 기본 경로 순으로 fallback 한다.)
+            $skAccountsFile = ''
+            try { $skAccountsFile = "$accountsFile" } catch { $skAccountsFile = '' }
+            return (Get-GissueGairSkForCsn -Csn "$Csn" -AccountsFile $skAccountsFile)
+        }
+
+        # (미사용·보존 — rule 64) 종전 구현: scripts/gissue/get-ak.sh <csn> --json (AdminGetAK) 으로 AK 파생.
+        #   2026-11-25 SK 단독 전환으로 호출되지 않는다. 지우지 않고 이름만 바꿔 보존한다(운영본체와 같은 수법).
+        function Get-GissueGairApiKeyLegacyGetAkSh {
             param([string]$BashExePath, [string]$Csn, [string]$RootPath)
             if (-not $BashExePath) { return '' }
             $akScript = Join-Path $RootPath 'get-ak.sh'

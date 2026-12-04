@@ -26,6 +26,14 @@ if (-not (Test-Path function:\Test-GissueGairCsnAllowed)) {
     if (Test-Path -LiteralPath $gissueGairGateLib) { . $gissueGairGateLib }
 }
 
+# [giip 6268] gair 호출 토큰(= CSN 의 SK)을 해석하는 lib/gair-sk.ps1 을 적재한다 —
+#   러너의 엔진(Get-GissueGairApiKey)과 판정(Resolve-GissueJudgeGairAk)이 같은 함수를 불러야 한다.
+#   이미 적재돼 있으면(호스트가 먼저 읽은 경우) 다시 읽지 않는다.
+if (-not (Test-Path function:\Get-GissueGairSkForCsn)) {
+    $gissueGairSkLib = Join-Path $PSScriptRoot 'lib/gair-sk.ps1'
+    if (Test-Path -LiteralPath $gissueGairSkLib) { . $gissueGairSkLib }
+}
+
 # 외부 프로세스 유한 대기 헬퍼(lib/bounded-process.ps1) — 판정 LLM 호출(claude CLI)을
 #   stdout/stderr 분리 + 유한 대기로 실행한다(판정 호출이 9분+ 무응답으로 멈추던 결함의 해법).
 #   이미 적재돼 있으면(호스트가 먼저 읽은 경우) 다시 읽지 않는다.
@@ -850,11 +858,13 @@ function Get-GateRevertHistorySummary($isn, $marker, $author, $ApiKey, $ApiBaseU
 #     - GISSUE_GAIR=0 → Active=$false, Required=$false (긴급 차단 — 러너와 같은 스위치)
 #     - CSN 미특정 · 허용 목록 밖 → Active=$false, Required=$false (종전 직접 호출)
 #     - 허용 목록 안('*' 포함) → Required=$true (러너의 일반 이슈 세션과 같은 판정).
-#       AK 파생 성공 시 Active=$true, 실패 시 Active=$false 인 채로 Required=$true —
+#       AK 확보 성공 시 Active=$true, 실패 시 Active=$false 인 채로 Required=$true —
 #       호출부는 직접 폴백하지 않고 판정 실패로 표면화한다(giip #6229 방식).
-#   AK 는 반환값으로만 쓰고 어떤 출력·로그에도 남기지 않는다. 파생한 AK 는 프로세스 안에서
-#   CSN 단위로 캐시한다(러너가 CSN 실행당 1회만 파생하는 것과 같은 취지 — 판정은 이슈마다
-#   여러 번 불리므로 매번 파생하면 AdminGetAK 호출만 쌓인다).
+#   여기서 "AK" 는 종전 SK → AK 파생(get-ak.sh/AdminGetAK) 에서 쓰던 이름이다. giip 6268 정정으로
+#   실제 토큰은 **CSN 의 SK 그대로** 다("파생" = "확보" 로 읽으면 된다). 토큰은 반환값으로만 쓰고
+#   어떤 출력·로그에도 남기지 않는다. 확보한 토큰은 프로세스 안에서 CSN 단위로 캐시한다
+#   (러너가 CSN 실행당 1회만 확보하는 것과 같은 취지 — 판정은 이슈마다 여러 번 불리므로
+#   매번 확보하면 계정 파일을 계속 읽게 된다).
 #   $AkResolver(테스트용 포트): CSN 을 받아 AK 문자열을 돌려주는 스크립트블록. 주입 시 캐시를
 #   쓰지 않는다.
 function Get-GissueJudgeGairPlan {
@@ -890,13 +900,26 @@ function Get-GissueJudgeGairPlan {
     if (-not $ak) { return $plan }
     $plan.Ak = $ak
     $plan.Active = $true
-    if ($env:GAIR_FUNCTION_KEY) { $plan.CustomHeaders = "x-functions-key: $($env:GAIR_FUNCTION_KEY)" }
+    # [giip 6268] 커스텀 헤더를 싣지 않는다 — gair 인증은 SK 단독이고, 호스트 함수 키는
+    #   파일·DB 어디에도 저장하지 않고 전송도 하지 않는다.
+    #   CustomHeaders 필드는 호출부 호환 때문에 '' 로 유지한다(헤더 주입 경로가 사라진다는 뜻).
     return $plan
 }
 
-# CSN 의 SK → AK 파생 — 러너의 Get-GissueGairApiKey 와 같은 경로(get-ak.sh <csn> --json,
-# AdminGetAK). 실패하면 빈 문자열(호출부가 계획으로 판정한다).
+# [giip 6268, 2026-11-25] 정정: 종전 SK → AK 파생(get-ak.sh, AdminGetAK)은 대조 프로브에서 503 이라(SK 단독 200)
+#   CSN 의 SK 를 그대로 돌려준다(러너의 Get-GissueGairApiKey 와 같은 lib/gair-sk.ps1).
+#   함수명·로그 문구는 테스트 호환을 위해 유지. 실패하면 빈 문자열(호출부가 계획으로 판정한다).
+#   존재 검사는 Test-Path function: 으로 한다 — Get-Command 는 없는 명령을 -ErrorAction SilentlyContinue 로도
+#   $Error 에 남기고, 이 파일이 잡의 InitializationScript 에서 닷소싱되면 그 $Error 때문에 잡이
+#   State=Failed 가 된다(위 gair-gate 적재 주석과 같은 이유).
 function Resolve-GissueJudgeGairAk($csn) {
+    if (Test-Path function:\Get-GissueGairSkForCsn) { return (Get-GissueGairSkForCsn -Csn "$csn") }
+    return ''
+}
+
+# (미사용·보존 — rule 64) 종전 구현: get-ak.sh <csn> --json 으로 AK 파생. 2026-11-25 SK 단독 전환으로
+#   호출되지 않는다. 지우지 않고 이름만 바꿔 보존한다(운영본체와 같은 수법) — 되돌리려면 이름을 되돌리면 된다.
+function Resolve-GissueJudgeGairAkLegacyGetAkSh($csn) {
     $akScript = Join-Path $PSScriptRoot 'get-ak.sh'
     if (-not (Test-Path -LiteralPath $akScript)) { return '' }
     $raw = ''

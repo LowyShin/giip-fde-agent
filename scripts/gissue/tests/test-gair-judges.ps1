@@ -42,7 +42,7 @@ Check 'B8 CJK-QA diff 수집 구간이 EAP 가드(Continue + finally 복원)로 
 . (Join-Path $gissueDir 'page-feedback-analyze.ps1')
 $r1 = Resolve-PfaJudgeRoute $null
 Check 'C1 계획 없으면 direct' ($r1.Route -eq 'direct') $r1.Route
-$r2 = Resolve-PfaJudgeRoute @{ Active = $true; Required = $true; Csn = '47'; BaseUrl = 'https://example.invalid/api/gair'; Ak = 'AK-TEST'; CustomHeaders = 'x-functions-key: FK' }
+$r2 = Resolve-PfaJudgeRoute @{ Active = $true; Required = $true; Csn = '47'; BaseUrl = 'https://example.invalid/api/gair'; Ak = 'AK-TEST'; CustomHeaders = 'x-fn: k' }
 Check 'C2 계획 Active 면 gair(모델 미고정)' ($r2.Route -eq 'gair' -and $r2.BaseUrl -eq 'https://example.invalid/api/gair' -and $r2.ApiKey -eq 'AK-TEST' -and $r2.Model -eq '') ''
 $r3 = Resolve-PfaJudgeRoute @{ Active = $false; Required = $true; Csn = '47'; BaseUrl = ''; Ak = ''; CustomHeaders = '' }
 Check 'C3 계획 Required·비활성이면 blocked' ($r3.Route -eq 'blocked') $r3.Route

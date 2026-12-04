@@ -273,7 +273,7 @@ Remove-Item -LiteralPath $tmp -Recurse -Force
 # ---- gair 판정 경로 ----
 $routeDirect = Resolve-PfaJudgeRoute $null
 Check 'h1 계획 없으면 direct(종전 MiniMax)' ($routeDirect.Route -eq 'direct') $routeDirect.Route
-$planActive = @{ Active = $true; Required = $true; Csn = '47'; BaseUrl = 'https://example.invalid/api/gair'; Ak = 'AK-TEST-9999'; CustomHeaders = 'x-functions-key: FK-TEST' }
+$planActive = @{ Active = $true; Required = $true; Csn = '47'; BaseUrl = 'https://example.invalid/api/gair'; Ak = 'AK-TEST-9999'; CustomHeaders = 'x-fn: k' }
 $routeGair = Resolve-PfaJudgeRoute $planActive
 Check 'h2 계획 Active 면 gair(계획의 베이스 URL·AK, 모델 미고정)' ($routeGair.Route -eq 'gair' -and $routeGair.BaseUrl -eq $planActive.BaseUrl -and $routeGair.ApiKey -eq 'AK-TEST-9999' -and $routeGair.Model -eq '') ($routeGair | Out-String)
 $routeBlocked = Resolve-PfaJudgeRoute @{ Active = $false; Required = $true; Csn = '47'; BaseUrl = ''; Ak = ''; CustomHeaders = '' }
