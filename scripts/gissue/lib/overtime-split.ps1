@@ -126,7 +126,7 @@ function Get-GissueOvertimeCause($OutputLines, $Isn, $IssueStartUtc, [datetime]$
     $stageText = '미상(잡 출력에서 단계 줄을 찾지 못했다)'
     if ($known) {
         $lastLine = $stage[-1]
-        if ($lastLine -match '재시도') { $stageText = '엔진 호출(MiniMax 재시도 구간) — 호출이 끝나지 않은 채 대기 중이었다' }
+        if ($lastLine -match '재시도') { $stageText = '엔진 호출(재시도 구간) — 호출이 끝나지 않은 채 대기 중이었다' }
         elseif ($lastLine -match '^\s*\[ENGINE\]') { $stageText = '엔진 호출(응답 대기 중이었다)' }
         elseif ($lastLine -match '^\s*\[REPO-MAINT\]') { $stageText = '저장소 정비 세션' }
         elseif ($lastLine -match '^\s*\[ISSUE(-T0)?\]') { $stageText = '이슈 처리 세션' }

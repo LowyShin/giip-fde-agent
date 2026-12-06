@@ -123,7 +123,7 @@ $issueContent = @"
 echo original-verify
 ``````
 "@
-$jobOut = @('[REPO-MAINT] 저장소 정비 세션 시작', '[ENGINE] MiniMax 우선 시도 (model=X)', '[ENGINE] MiniMax 1차 시도 실패(exit=-1) → 재시도 1회',
+$jobOut = @('[REPO-MAINT] 저장소 정비 세션 시작', '[ENGINE] gair 경유 실행 (모델 미고정 — gair 라우터가 선택)', '[ENGINE] gair 1차 시도 실패(exit=-1) → 재시도 1회',
     '[ISSUE-T0] isn=500 status=READY utc=2026-01-01T00:20:00.0000000Z', '[ISSUE] isn=500 status=READY elapsed=5분 cap=40분 처리 시작')
 $liveSet = Get-GissueOvertimeSettings 'Live'
 $isAliveFake = { param($pid2) return ($pid2 -eq 4242) }   # 4242 만 생존
@@ -266,7 +266,7 @@ $gOff = Invoke-GissueOvertimeGuard (New-Base $jobOut 106) 'Off' (New-FakePorts @
 Assert (-not $gOff.Over) 'Off -> 무동작'
 
 Write-Host '[M] 처리 중 이슈가 없을 때(저장소 정비 단계) — 이슈 쓰기 0건, 종료는 러너 TIMEOUT 경로에 위임'
-$noIssueOut = @('[REPO-MAINT] 저장소 정비 세션 시작', '[ENGINE] MiniMax 우선 시도 (model=X)')
+$noIssueOut = @('[REPO-MAINT] 저장소 정비 세션 시작', '[ENGINE] gair 경유 실행 (모델 미고정 — gair 라우터가 선택)')
 $fp = New-FakePorts @{}
 $g = Invoke-GissueOvertimeGuard (New-Base $noIssueOut 106) 'Live' $fp.Ports
 Assert ($g.Over -and (Get-Writes $fp.Calls).Count -eq 0) '이슈 없음 -> 코멘트/등록/상태전이 0건'

@@ -63,10 +63,13 @@ try {
     Check 'B8 함수 키가 없으면 헤더를 싣지 않는다' (-not $p.CustomHeaders) ''
 
     # ── C. 소스 배선 점검 ────────────────────────────────────────────────────
+    # [giip #6268] 러너의 엔진 경로는 gair 단독이 됐다 — CSN 허용 목록 게이트를 쓰지 않는다.
+    #   모든 CSN 이 SK 조회로 gair 계획을 세운다(허용 목록은 감사 라이브러리의 판정 계획 전용).
     $runnerSrc = Get-Content -LiteralPath (Join-Path $gissueDir 'run-gissue-claude.ps1') -Raw -Encoding UTF8
-    Check 'C1 러너가 gair-gate 라이브러리를 적재한다' ($runnerSrc -match 'lib/gair-gate\.ps1') ''
-    Check 'C2 러너 게이트가 Test-GissueGairCsnAllowed 로 판정한다' ($runnerSrc -match 'Test-GissueGairCsnAllowed -Csn') ''
+    Check 'C1 러너는 CSN 허용 목록 게이트를 쓰지 않는다(모든 CSN 이 gair 단독)' (($runnerSrc -notmatch 'lib/gair-gate\.ps1') -and ($runnerSrc -notmatch 'Test-GissueGairCsnAllowed -Csn')) ''
+    Check 'C2 러너는 SK 조회 함수(Get-GissueCsnSk)로 그 CSN 의 SK 를 gair 토큰으로 쓴다' (($runnerSrc -match 'Get-GissueCsnSk') -and ($runnerSrc -match '\$issueGairToken = "\$csnSk"')) ''
     Check 'C3 러너에 종전 인라인 목록 해석이 남아 있지 않다' ($runnerSrc -notmatch '\$gairCsnListRaw') ''
+    Check 'C3-1 러너는 AK 파생(get-ak.sh) 을 gair 인증에 쓰지 않는다' ($runnerSrc -notmatch 'get-ak\.sh') ''
     $auditSrc = Get-Content -LiteralPath (Join-Path $gissueDir 'gissue-audit-lib.ps1') -Raw -Encoding UTF8
     Check 'C4 감사 라이브러리에 판정 계획 함수가 있다' ($auditSrc -match 'function Get-GissueJudgeGairPlan') ''
     Check 'C5 판정이 gair 경유 로그를 남긴다' ($auditSrc -match '\[GAIR\] 판정 gair 경유') ''
