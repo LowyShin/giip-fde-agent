@@ -28,3 +28,33 @@ function Get-GissueGairSkForCsn {
     } catch { return '' }
     return ''
 }
+
+# [giip 7778] 이 호스트에 해당 CSN 의 gair 토큰 자리가 **provisioning** 돼 있는가 만 판정한다(값은 읽지 않는다).
+#
+# 구분하는 이유: gair 호출 토큰은 CSN 의 SK 다. 계정 파일에 그 CSN 의 항목이 아예 없으면 이 호스트는
+#   그 CSN 을 gair 로 부를 수 없다 — gair 단일 경로(giip #6229)로 판정하면 이슈가 100% 처리되지 않는다.
+#   반대로 '항목은 있는데 토큰이 안 나온다'는 것은 provisioning 은 됐으나 토큰이 깨진 상태이므로
+#   giip #6229 의 '폴백 없이 오류로 표면화'를 그대로 유지한다(필수 판정을 그대로 둔다).
+#
+# 실측 근거(giip 7778): 2026-11-24 gair 허용목록 '*' 확대로 이 조건이 빠졌고, 그 뒤 2주간
+#   계정 파일에 등록되지 않은 여러 CSN 의 이슈가 내부 잡 기동 단계에서 전부 조용히 실패했다
+#   (라이브 로그 'AK 파생 실패' 누적 25534건 — 이 호스트가 처리하는 CSN 14개 분량).
+#
+# 반환: $true(계정 파일에 해당 CSN 항목 존재) / $false(항목 없음·계정 파일 없음·파싱 실패).
+function Test-GissueGairCsnProvisioned {
+    param([string]$Csn, [string]$AccountsFile = '')
+    if (-not $Csn) { return $false }
+    if (-not $AccountsFile) { $AccountsFile = "$($env:GIIP_ACCOUNTS_FILE)" }
+    if (-not $AccountsFile) { $AccountsFile = Join-Path $PSScriptRoot '..\..\..\slack-bot\.secrets\giip-accounts.json' }
+    if (-not (Test-Path -LiteralPath $AccountsFile)) { return $false }
+    try {
+        $data = Get-Content -LiteralPath $AccountsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $entries = @()
+        if ($data.channels) { $entries += @($data.channels.PSObject.Properties | ForEach-Object { $_.Value }) }
+        if ($data.default) { $entries += $data.default }
+        foreach ($e in $entries) {
+            if ($e -and "$($e.csn)" -eq "$Csn") { return $true }
+        }
+    } catch { return $false }
+    return $false
+}

@@ -882,6 +882,14 @@ function Get-GissueJudgeGairPlan {
     if (-not $hostCsn -or $hostCsn -eq '0') { return $plan }
     $plan.Csn = $hostCsn
     if (-not (Test-GissueGairCsnAllowed -Csn $hostCsn)) { return $plan }
+    # [giip 7778] 이 호스트의 계정 파일에 해당 CSN 항목이 아예 없으면 gair 토큰 자체가 없다 —
+    #   gair 는 구조적으로 불가능하므로 판정을 gair 단일 경로(giip #6229)로 두지 않는다(직접 호출로 진행).
+    #   '항목은 있는데 토큰이 안 나온다'는 상태는 아래 AK 해석이 그대로 fatal 로 처리한다(giip #6229 유지).
+    if (Test-Path function:\Test-GissueGairCsnProvisioned) {
+        try {
+            if (-not (Test-GissueGairCsnProvisioned -Csn $hostCsn)) { return $plan }
+        } catch { }
+    }
     $plan.Required = $true
     $ak = ''
     if ($AkResolver) {

@@ -3998,6 +3998,10 @@ foreach ($csn in $map.PSObject.Properties.Name) {
             $repoMaintGairRequired = ($env:GISSUE_REPO_MAINT_GAIR -ne '0')
             if (-not $repoMaintGairRequired) {
                 Write-Output "[REPO-MAINT][GAIR] GISSUE_REPO_MAINT_GAIR=0 — gair 경유 끔(기존 MiniMax→Claude 경로)"
+            } elseif (-not (Test-GissueGairCsnProvisioned -Csn "$csn")) {
+                # [giip 7778] 토큰 자체가 없는 CSN — gair 단일 경로로 두지 않고 종전 경로로 진행한다(Issue 경로와 동일 규칙).
+                Write-Output "[REPO-MAINT][GAIR] CSN $csn 은 이 호스트의 계정 파일에 등록돼 있지 않다(gair 토큰 없음) — gair 단일 경로로 두지 않고 종전 경로로 진행 (giip 7778)"
+                $repoMaintGairRequired = $false
             } else {
                 try { $gairApiKey = Get-GissueGairApiKey -BashExePath $bashExe -Csn $csn -RootPath $root } catch { $gairApiKey = '' }
                 if ($gairApiKey) {
@@ -4063,12 +4067,21 @@ ${function:Invoke-GissueEngine}
         if ($env:GISSUE_GAIR -eq '0') {
             Write-Output "[GAIR] GISSUE_GAIR=0 — 일반 이슈 경로 gair 경유 끔(기존 MiniMax→Claude 경로)"
         } elseif (Test-GissueGairCsnAllowed -Csn "$csn" -List $gairCsnList) {
-            $issueGairRequired = $true
-            try { $issueGairApiKey = Get-GissueGairApiKey -BashExePath $bashExe -Csn $csn -RootPath $root } catch { $issueGairApiKey = '' }
-            if ($issueGairApiKey) {
-                Write-Output "[GAIR] CSN $csn AK 파생 성공 — 일반 이슈 세션 엔진은 gair 경유(모델 미고정)"
+            # [giip 7778] 허용 목록 판정과 '이 호스트에 그 CSN 의 gair 토큰 자리가 있는가' 를 함께 본다.
+            #   토큰 자체가 없는 CSN 을 gair 단일 경로(giip #6229)로 두면 이슈가 100% 처리되지 않는다 —
+            #   gair 는 구조적으로 불가능하므로 '폴백' 이 아니라 'gair 를 쓸 수 없는 호스트' 판정으로 내려간다.
+            #   (2026-11-24 gair 허용목록 '*' 확대로 이 조건이 빠졌고, 그 뒤 2주간 계정 파일에 등록되지 않은
+            #    여러 CSN 의 이슈가 내부 잡 기동 단계에서 조용히 실패했다 — 실측 'AK 파생 실패' 누적 25534건.)
+            if (-not (Test-GissueGairCsnProvisioned -Csn "$csn")) {
+                Write-Output "[GAIR] CSN $csn 은 gair 허용 목록에 있으나 이 호스트의 계정 파일에 등록돼 있지 않다(gair 토큰 없음) — gair 단일 경로로 두지 않고 종전 경로로 진행 (giip 7778)"
             } else {
-                Write-Output "[GAIR] CSN $csn AK 파생 실패 — giip #6229 gair 단일 경로: 직접 폴백 없이 엔진이 오류로 표면화"
+                $issueGairRequired = $true
+                try { $issueGairApiKey = Get-GissueGairApiKey -BashExePath $bashExe -Csn $csn -RootPath $root } catch { $issueGairApiKey = '' }
+                if ($issueGairApiKey) {
+                    Write-Output "[GAIR] CSN $csn AK 파생 성공 — 일반 이슈 세션 엔진은 gair 경유(모델 미고정)"
+                } else {
+                    Write-Output "[GAIR] CSN $csn AK 파생 실패 — giip #6229 gair 단일 경로: 직접 폴백 없이 엔진이 오류로 표면화"
+                }
             }
         }
 
