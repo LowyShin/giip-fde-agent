@@ -6,9 +6,13 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-07**
+**기준일 (as of): 2026-12-08**
 
 ---
+
+## 2026-12-08
+- **gair "필수" 판정에 토큰 provisioning 을 함께 보게 했다 — 계정 파일에 없는 CSN 의 이슈가 2주간 조용히 100% 실패했다 (giip 7778)** — dp01 `:07` 러너가 다른 CSN 의 이슈 하나를 21:07·22:07 두 회차 연속 회수하지 못한 원인 조사에서, 루트 원인은 **gair 허용목록(`GISSUE_GAIR_CSNS='*'`)과 이 호스트의 gair 토큰 등록 상태가 어긋나 있었다** 는 것이었다. 계정 파일(`slack-bot/.secrets/giip-accounts.json`)에 없는 CSN 은 gair 호출 토큰(SK) 을 확보할 수 없는데도 2026-11-24 gair 허용목록 `*` 확대로부터 'gair 단일 경로(giip #6229)' 대상이 되어, **내부 잡 기동 단계에서 100% 실패**했다(라이브 로그 `AK 파생 실패` 누적 25534건 — 실패는 러너 stdout 에만 남아 이슈에 아무 코멘트도 안 붙었다). ⇒ `scripts/gissue/lib/gair-sk.ps1` 에 `Test-GissueGairCsnProvisioned` 를 신설하고, 러너(이슈 경로·저장소 정비 경로)와 게이트 판정(`gissue-audit-lib.ps1`)의 gair 필수 판정을 **허용 목록 AND 토큰 provisioning** 조건으로 바꿨다. **토큰 자리가 아예 없는 CSN** 은 'gair 를 쓸 수 없는 호스트' 로 판정해 종전 MiniMax → Claude 경로로 진행하고(2026-11-24 이전에 정상 동작하던 그 경로), **항목은 있는데 토큰이 깨진** 상태는 giip #6229 대로 오류로 종료한다(변경 없음). → [§5-1-1 (2) 'gair 필수 여부'](./60-operations/hourly-issue-scheduler-maintenance.md) · 구현 `scripts/gissue/lib/gair-sk.ps1` · 회귀 테스트 `scripts/gissue/tests/test-gair-gate.ps1`(B9/B10/E1~E6)
+  > 정정(2026-12-08): 같은 절의 "인증: CSN 의 SK 에서 파생한 AK — get-ak.sh (AdminGetAK)" 는 giip #6268(2026-11-25, SK→AK 파생이 503) 이후 **낡은 서술**이었다. 정본은 "CSN 의 SK 를 그대로 쓴다" 로 고쳐 적었다.
 
 ## 2026-12-07
 - **캡 초과 도돌이표 차단(연속 캡 초과 카운팅 + 4시간 쿨다운)이 정본 운용 문서에 없었다 — §13-5-4 로 신설해 격차까지 기록 (giip 2667)** — 40분 캡으로 READY 복귀한 이슈가 [SKIP-REASON] 타임박스 쿨다운으로 4시간 제외되는 동작(2026-12-07 CSN 70442 giip 7695·7713 실측)을 정본 문서에서 찾을 수 없었다. 대조 결과 이 규칙의 구현은 **lowyworkenv 복사본**(`timebox-guard.ps1`, PR #808)과 그쪽 rule 69 에만 있고, 이 레포의 러너에는 미이식이며 이름이 비슷한 `lib/timebox-status-guard.ps1` 은 종결 상태 보존(§13-5-2)이라는 다른 판정이었다. ⇒ 운용 문서에 **§13-5-4**(연속 초과 카운팅 · 상태파일 `timebox_overrun_state.json` · 쿨다운 4시간과 [SKIP-REASON] 코멘트 형식 · 2회 연속 시 자동 분해 · 카운터 리셋 · fail-open · 게이트 되돌림 집계의 CHARINDEX 규칙)를 신설하고, **이식 격차를 숨기지 않고 절 안에 명시**했다. 이식 여부는 별도 판단으로 남긴다. → [절 문서 §13-5-4](./60-operations/hourly-issue-scheduler-runtime.md) · [구현 정본(lowyworkenv)](https://github.com/LowyShin/Lowyworkenv/blob/main/scripts/gissue/timebox-guard.ps1) · [규칙 문서(lowyworkenv rule 69)](https://github.com/LowyShin/Lowyworkenv/blob/main/.agent/rules/69_decompose_long_running_work.md)

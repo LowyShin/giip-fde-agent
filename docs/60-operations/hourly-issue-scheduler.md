@@ -40,7 +40,7 @@ giip issue 상태머신(PENDING→READY→IN_PROGRESS→REVIEW/DONE, +REVIEW→T
   | 큐 항목 상태 | 엔진 |
   |---|---|
   | 저장소 정비 세션 | **gair 필수(모델 미고정)** — 실패 시 폴백 없이 오류로 종료 (giip #5671, #6229; `GISSUE_REPO_MAINT_GAIR=0` 이면 종전 MiniMax → claude 경로) |
-  | PENDING / READY / STALE_IN_PROGRESS | **허용 CSN(기본: gair 설정이 등록된 플랫폼 CSN)에서는 gair 필수(모델 미고정)** — 실패 시 폴백 없이 오류로 종료 (giip #5671, #6229, §5-1-1 (2)) |
+  | PENDING / READY / STALE_IN_PROGRESS | **허용 CSN(기본: gair 설정이 등록된 플랫폼 CSN)에서는 gair 필수(모델 미고정)** — 실패 시 폴백 없이 오류로 종료 (giip #5671, #6229, §5-1-1 (2)). 단 **계정 파일에 gair 토큰 자리가 없는 CSN 은 gair 단일 경로가 아니다**(giip #7778 — §5-1-1 (2) 'gair 필수 여부' 규칙) |
   | **REVIEW** | **MiniMax 시도 없이 곧바로 claude**(사용자 지시 2026-08-23) |
   | TESTED | claude 강제 (giip #1472) |
 

@@ -52,7 +52,8 @@ CSN 마다 매시간 기동하는 **저장소 정비(REPO-MAINT) 세션**은 아
 라우터)를 경유한다. 방식은 slack-bot 채팅 경로(`slack-bot/gair-accounts.js`)와 같다.
 
 - 베이스 URL: `https://giipfaw.azurewebsites.net/api/gair` (`ANTHROPIC_BASE_URL` 교체)
-- 인증: **CSN 의 SK 에서 파생한 AK** — `scripts/gissue/get-ak.sh <csn> --json` (AdminGetAK)
+- 인증: **CSN 의 SK 를 그대로** 쓴다 (giip #6268 — SK→AK 파생을 쓰면 503 이라 폐기. 해석 정본은
+  `scripts/gissue/lib/gair-sk.ps1` 의 `Get-GissueGairSkForCsn`). SK 는 어떤 로그에도 남기지 않는다.
 - **모델은 고정하지 않는다** — `--model` 을 아예 붙이지 않고 gair 의 JEV 판정·프로파일 매핑에 맡긴다.
 - gair 호출 실패·AK 파생 실패 시 **폴백하지 않고 오류로 종료한다** (giip #6229, gair 단일 경로) —
   `[ENGINE] gair 시도 실패…` 로그를 남기고 예외를 표면화하며, 실행 기록(§17-7)에는 `path-gair-failed`
@@ -63,6 +64,17 @@ CSN 마다 매시간 기동하는 **저장소 정비(REPO-MAINT) 세션**은 아
   그래서 허용 목록으로 게이트한다(환경변수 표 참조). AK는 CSN 실행당 1회만 파생해 이슈 루프
   전체에서 재사용한다. ForceClaude 이슈(REVIEW/TESTED 재검증)는 종전대로 gair를 건너뛰고
   claude로 직행한다.
+- **gair "필수" 여부는 허용 목록 AND 토큰 provisioning 을 함께 본다** (giip #7778): gair 호출
+  토큰은 CSN 의 SK 이고, 그 자리는 계정 파일(`slack-bot/.secrets/giip-accounts.json`, env
+  `GIIP_ACCOUNTS_FILE`)에 있다. **계정 파일에 해당 CSN 항목이 아예 없으면** 이 호스트는 그 CSN 을
+  gair 로 부를 수 없다 — 그런 CSN 을 gair 단일 경로로 두면 이슈가 100% 처리되지 않는다(폴백이
+  아니라 구조적 실패). 그래서 그런 CSN 은 'gair 를 쓸 수 없는 호스트' 로 판정해 **종전 MiniMax →
+  Claude 경로**로 진행한다. 반대로 **항목은 있는데 토큰이 안 나오는** 상태는 provisioning 은 됐으나
+  토큰이 깨진 것이므로 giip #6229 대로 **오류로 종료**한다(변경 없음). 판정 정본은
+  `scripts/gissue/lib/gair-sk.ps1` 의 `Test-GissueGairCsnProvisioned`.
+  실측(giip #7778): 2026-11-24 gair 허용목록 `*` 확대로 이 조건이 빠졌고, 그 뒤 2주간 계정 파일에
+  등록되지 않은 여러 CSN 의 이슈가 내부 잡 기동 단계에서 조용히 실패했다 — 라이브 로그
+  `AK 파생 실패` 누적 **25534건**(이 호스트가 처리하는 CSN 14개 분량).
 
 #### 환경변수
 
@@ -70,7 +82,7 @@ CSN 마다 매시간 기동하는 **저장소 정비(REPO-MAINT) 세션**은 아
 |---|---|---|
 | `GISSUE_REPO_MAINT_GATE` | 켜짐(`0` 이 아니면) | `0` 이면 사전 체크 게이트를 끈다(종전 동작 — 매 회차 세션 기동) |
 | `GISSUE_REPO_MAINT_GAIR` | 켜짐(`0` 이 아니면) | `0` 이면 정비 세션의 gair 경유를 끄고 기존 MiniMax → Claude 경로를 쓴다 |
-| `GISSUE_GAIR_CSNS` | gair 설정이 등록된 플랫폼 CSN | 일반 이슈 세션의 gair 경유 허용 CSN 목록(쉼표 구분). gair 설정을 등록한 CSN만 넣는다. 목록에 `*` 가 포함되면 **전 CSN 허용**이다(플랫폼 측 gair 허용 등록이 전 CSN으로 확장된 호스트에서 사용). 목록 해석의 정본은 `scripts/gissue/lib/gair-gate.ps1` 이고, 게이트 판정(`gissue-audit-lib.ps1` 의 `Invoke-GissueJudge`)도 같은 목록으로 gair 경유를 정한다 — 허용 CSN의 판정은 gair 경유(모델 미고정), AK 파생 실패 시 직접 폴백 없이 판정 실패로 표면화한다. 같은 원칙이 러너 안의 판정 2곳(CJK-QA 2차 판정, 엔진 무처리(NO_ACTION) 판정 — 둘 다 세션 계획을 넘겨받아 따른다)과 페이지 피드백 판정(`page-feedback-analyze.ps1`, CSN 고정이라 같은 판정 계획을 재사용)에도 적용된다 |
+| `GISSUE_GAIR_CSNS` | gair 설정이 등록된 플랫폼 CSN | 일반 이슈 세션의 gair 경유 허용 CSN 목록(쉼표 구분). gair 설정을 등록한 CSN만 넣는다. 목록에 `*` 가 포함되면 **전 CSN 허용**이다(플랫폼 측 gair 허용 등록이 전 CSN으로 확장된 호스트에서 사용) — 단 `*` 여도 **계정 파일에 토큰 자리가 없는 CSN 은 gair 단일 경로로 두지 않는다**(아래 'gair 필수 여부' 규칙, giip #7778). 목록 해석의 정본은 `scripts/gissue/lib/gair-gate.ps1` 이고, 게이트 판정(`gissue-audit-lib.ps1` 의 `Invoke-GissueJudge`)도 같은 목록으로 gair 경유를 정한다 — 허용 CSN의 판정은 gair 경유(모델 미고정), AK 파생 실패 시 직접 폴백 없이 판정 실패로 표면화한다. 같은 원칙이 러너 안의 판정 2곳(CJK-QA 2차 판정, 엔진 무처리(NO_ACTION) 판정 — 둘 다 세션 계획을 넘겨받아 따른다)과 페이지 피드백 판정(`page-feedback-analyze.ps1`, CSN 고정이라 같은 판정 계획을 재사용)에도 적용된다 |
 | `GISSUE_GAIR` | 켜짐(`0` 이 아니면) | `0` 이면 일반 이슈 세션의 gair 경유를 전부 끈다 |
 
 ## 10) orphan `.worktrees` 자가정리 — 왜 존재하는가 (giip #1540/#1544/#1547)
