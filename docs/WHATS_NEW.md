@@ -6,9 +6,12 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-05**
+**기준일 (as of): 2026-12-07**
 
 ---
+
+## 2026-12-07
+- **캡 초과 도돌이표 차단(연속 캡 초과 카운팅 + 4시간 쿨다운)이 정본 운용 문서에 없었다 — §13-5-4 로 신설해 격차까지 기록 (giip 2667)** — 40분 캡으로 READY 복귀한 이슈가 [SKIP-REASON] 타임박스 쿨다운으로 4시간 제외되는 동작(2026-12-07 CSN 70442 giip 7695·7713 실측)을 정본 문서에서 찾을 수 없었다. 대조 결과 이 규칙의 구현은 **lowyworkenv 복사본**(`timebox-guard.ps1`, PR #808)과 그쪽 rule 69 에만 있고, 이 레포의 러너에는 미이식이며 이름이 비슷한 `lib/timebox-status-guard.ps1` 은 종결 상태 보존(§13-5-2)이라는 다른 판정이었다. ⇒ 운용 문서에 **§13-5-4**(연속 초과 카운팅 · 상태파일 `timebox_overrun_state.json` · 쿨다운 4시간과 [SKIP-REASON] 코멘트 형식 · 2회 연속 시 자동 분해 · 카운터 리셋 · fail-open · 게이트 되돌림 집계의 CHARINDEX 규칙)를 신설하고, **이식 격차를 숨기지 않고 절 안에 명시**했다. 이식 여부는 별도 판단으로 남긴다. → [절 문서 §13-5-4](./60-operations/hourly-issue-scheduler-runtime.md) · [구현 정본(lowyworkenv)](https://github.com/LowyShin/Lowyworkenv/blob/main/scripts/gissue/timebox-guard.ps1) · [규칙 문서(lowyworkenv rule 69)](https://github.com/LowyShin/Lowyworkenv/blob/main/.agent/rules/69_decompose_long_running_work.md)
 
 ## 2026-12-05
 - **gair 인증을 SK 단독으로 통일하고 저장소 정본의 함수 키 잔재를 걷어낸다 — 엔진·판정·부트스트랩 전 경로에서 호스트 함수 키를 읽지도 보내지도 않는다 (giip 7269 · 원본 giip 5858)** — `slack-bot` 쪽은 SK 단독으로 바꿨지만 **저장소 정본의 나머지 gair 경로**에는 아직 함수 키(`GAIR_FUNCTION_KEY`/`x-functions-key`)를 헤더로 싣는 코드와, 그 전제(=함수 키 없으면 401)를 서술하는 문서·헬퍼·워크플로우가 남아 있었다. 게이트는 금지된 키를 "필수"로 안내해 운영자가 프로비저닝하게 만들고, 판단 엔진과 러너는 그 키가 있으면 인증 헤더에 실어 보냈다. ⇒ **①** 공용 해석 라이브러리 `scripts/gissue/lib/gair-sk.ps1` 신설 — 계정 파일에서 그 CSN 의 SK 를 그대로 돌려주고(네트워크 호출·키 파생 없음), 엔진(`Get-GissueGairApiKey`)과 판정(`Resolve-GissueJudgeGairAk`)이 **같은 함수**를 써서 해석이 갈라지지 않게 한다 **②** 판단 계획의 커스텀 헤더 주입과 러너 3곳의 함수 키 헤더 주입을 제거(상속 헤더만 비운다) **③** 종전 키 파생 판정은 **이름만 바꿔 보존하고 미호출**(rule 64) **④** 부트스트랩 문서·헬퍼·워크플로우를 SK 단독 기준으로 정정(401 판정 사유도 "키 미확보/만료/CSN 불일치"로 교체) **⑤** 회귀 테스트의 전제 단언을 뒤집고(함수 키가 env 에 있어도 싣지 않는다) 소스 배선 0건 단언을 추가. 검증: 회귀 테스트 31개 단언 ALL PASS · **음성 대조**(함수 키 주입을 되살리면 B7/C6/C7 FAIL) 실측 · 저장소 정본 게이트 exit 0(ps1 71 · mjs 12 · 링크스캔 0 · slack-bot 스위트 9파일 109케이스 실패 0) · 잔재 grep 은 마스킹 정규식·과거 이력·검사기 자신만 남음. → [SK 해석 라이브러리](../scripts/gissue/lib/gair-sk.ps1) · [판정 엔진](../scripts/gissue/gissue-audit-lib.ps1) · [러너](../scripts/gissue/run-gissue-claude.ps1) · [회귀 테스트](../scripts/gissue/tests/test-gair-gate.ps1) · [부트스트랩 문서](./60-operations/gair-bootstrap.md)
