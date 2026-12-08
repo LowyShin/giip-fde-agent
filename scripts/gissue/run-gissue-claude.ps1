@@ -958,6 +958,14 @@ $CommonAbsoluteRules = @'
     금지) — **{PROJECT} 뿐 아니라 그 안에서 실제로 수정한 모든 nested git 레포 각각에 적용**한다.
     오케스트레이션 레포 하나만 PR 내고 나머지는 main 에 직접 push 하는 것은 금지. 각 이슈의 처리
     결과는 이슈 코멘트로 남긴다.
+  - **GitHub API 사용 이력 기록(표준 절차)**: 이 작업에서 GitHub API(gh CLI·GitHub 커넥터·
+    REST/GraphQL 직접 호출 중 무엇으로든)를 쓰면, 쓴 직후에 사용 이력을 1건 기록한다:
+    python3 "{AGENT_REPO}/.agent/skills/github-api-usage-log/scripts/gh_usage_log.py" add
+    --csn {CSN} --issue <이 이슈 번호> --route <gh|connector|api> --op "<수행한 작업>"
+    (정본: 스킬 github-api-usage-log 의 SKILL.md. 조회·쓰기 구분 없이 전부 남긴다. 코드 검색은
+    API 가 아니라 로컬 클론 grep 이 먼저다 — 규칙 62_github_api_quota_discipline.)
+    gh 를 쓴 경우에는 그 시점의 한도 사용량(GraphQL 사용/한도·잔여, Core 사용/한도 — 계정 전체
+    합산이라 이슈별 분리가 아니라는 주석 포함)을 이 이슈의 코멘트에도 숫자로 남긴다.
   - **스테이징은 반드시 "자신이 수정한 파일의 명시적 경로"만 한다(giip #2459 — 절대 규칙)**:
     `git add -A` / `git add .` / `git commit -a` / `git add -u` 를 **쓰지 않는다**. 커밋할 파일은 이번
     작업에서 네가 실제로 만들거나 고친 파일뿐이며, 반드시 `git add <경로1> <경로2> ...` 처럼 경로를
