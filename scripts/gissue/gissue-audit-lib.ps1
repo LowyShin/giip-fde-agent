@@ -170,7 +170,8 @@ function Invoke-GhPrQuery($repoSpec, $ghArgs) {
         # 로컬 clone 이 없는 레포: --repo 로 직접 조회한다(cwd 무관).
         $slug = $Matches[1].Trim()
         try {
-            $out = & gh @ghArgs --repo $slug 2>$null
+            Push-Location $PSScriptRoot
+            try { $out = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') @ghArgs --repo $slug 2>$null } finally { Pop-Location }
             if ($LASTEXITCODE -ne 0) { return @() }
             return @(ConvertFrom-GhJsonRows $out)
         } catch { return @() }
@@ -178,7 +179,7 @@ function Invoke-GhPrQuery($repoSpec, $ghArgs) {
     if (-not (Test-Path $spec)) { return @() }
     Push-Location $spec
     try {
-        $out = & gh @ghArgs 2>$null
+        $out = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') @ghArgs 2>$null
         if ($LASTEXITCODE -ne 0) { return @() }
         return @(ConvertFrom-GhJsonRows $out)
     } catch {
@@ -710,15 +711,6 @@ function Get-PrDiffSummary($repo, $prNumber, $slug = $null) {
                     $fromGit = $true
                 }
             }
-        }
-        if (-not $fromGit) {
-            # clone 이 없거나 git 으로 못 읽은 경우만 gh 를 쓴다.
-            $filesJson = gh pr view $prNumber @repoArgs --json files 2>$null
-            if ($LASTEXITCODE -eq 0 -and $filesJson) {
-                $filesObj = $filesJson | ConvertFrom-Json
-                $fileList = (@($filesObj.files) | ForEach-Object { "$($_.path) (+$($_.additions)/-$($_.deletions))" }) -join "`n"
-            }
-            $diffRaw = gh pr diff $prNumber @repoArgs 2>$null
         }
         if ($diffRaw) {
             $diffText = ($diffRaw | Out-String)

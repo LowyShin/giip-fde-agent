@@ -25,6 +25,7 @@
  * ⚠️ 재필터를 빼면 "PR 없는 이슈도 PR 있음"으로 뒤집혀 게이트가 무력화된다. 회귀 테스트는
  *    `scripts/gissue/tests/test-pr-lookup.mjs` (양방향: 있는 PR 은 찾고, 없는 PR 은 못 찾는다).
  */
+import { answer } from './git-pr.mjs';
 import { spawnSync } from 'node:child_process';
 
 /** PR 상태 등급(정본). 0=가장 우선. */
@@ -80,16 +81,11 @@ function execGh(args, cwd) {
       return { ok: false, rows: [], err: (e && e.message ? e.message : String(e)).slice(0, 160) };
     }
   }
-  const r = spawnSync('gh', args, { cwd, encoding: 'utf8', windowsHide: true, env: ghEnv() });
-  if (r.status !== 0) return { ok: false, rows: [], err: (r.stderr || '').trim().slice(0, 160) };
+  // giip 7881: gh 를 부르지 않고 git 으로 답한다(조직 검색·api 는 답할 수 없어 ok:false).
   try {
-    const rows = JSON.parse(r.stdout || '[]');
-    // gh 가 객체 1건(배열 아닌 JSON)만 주면 1행짜리 배열로 감싼다. null/스칼라는 행 배열이 아니다 →
-    // 호출부가 .map/.filter 를 못 하므로 빈 배열로 정규화한다(생성자 crash 방지).
-    if (Array.isArray(rows)) return { ok: true, rows };
-    if (rows && typeof rows === 'object') return { ok: true, rows: [rows] };
-    return { ok: true, rows: [] };
-  } catch { return { ok: false, rows: [], err: 'json parse' }; }
+    const rows = answer(args, cwd || process.cwd());
+    return { ok: true, rows: Array.isArray(rows) ? rows : [rows] };
+  } catch (e) { return { ok: false, rows: [], err: String(e.message || e).slice(0, 160) }; }
 }
 
 function runGh(repoSpec, args) {

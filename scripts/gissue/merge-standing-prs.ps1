@@ -54,21 +54,8 @@ foreach ($repoPath in $RepoPaths) {
 
         Push-Location -LiteralPath $repoPath
         try {
-            # 열린 PR 인지·draft 인지는 git 에 없는 정보라 REST 1회로 조회한다(GraphQL 미사용, rule 62).
-            $prJson = $null
-            try {
-                $prJson = gh api 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '[.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref, fork: (.head.repo.full_name != .base.repo.full_name)}]' 2>&1
-                $listExit = $LASTEXITCODE
-                $usageLog = Join-Path $Root '../../.agent/skills/github-api-usage-log/scripts/gh_usage_log.py'
-                try { python3 $usageLog add --csn 70418 --route gh --op "merge-sweep: open PR list ($repoPath)" 2>&1 | Out-Null } catch {}
-                if ($listExit -ne 0) {
-                    Write-Log "ERROR: 열린 PR 조회 실패 ($repoPath): $prJson"
-                    continue
-                }
-            } catch {
-                Write-Log "ERROR: 열린 PR 조회 예외 ($repoPath): $($_.Exception.Message)"
-                continue
-            }
+            $prJson = & node (Join-Path $Root 'lib/git-pr.mjs') pr list --state open --limit 200 --json number,title,url,headRefName,headRefOid
+            if ($LASTEXITCODE -ne 0) { Write-Log "ERROR: 열린 PR 조회 실패 ($repoPath)"; continue }
 
             $prs = $null
             try {
@@ -87,33 +74,26 @@ foreach ($repoPath in $RepoPaths) {
                 $num   = $pr.number
                 $title = $pr.title
                 $url   = $pr.url
-                $head  = "$($pr.head)"
-                $base  = "$($pr.base)"
+                $head  = "$($pr.headRefName)"
+                $sha   = "$($pr.headRefOid)"
 
-                if ($pr.draft) { Write-Log "[SKIP-DRAFT] PR #$num $title ($url)"; continue }
-                if ($pr.fork)  { Write-Log "[SKIP-FORK] PR #$num $title ($url)"; continue }
-                # dev 브랜치가 있는 레포는 base=dev 만 머지한다(stg/main 승급은 자동 머지 대상이 아니다).
+                # base 와 draft 여부는 git 에 없다. base=dev 가 규약인 bot/task-* 만 대상으로 하고,
+                # draft·닫힌 PR 은 `gh pr merge` 가 거부한다. 거부된 커밋은 다시 시도하지 않는다.
+                if ($head -notlike 'bot/task-*') { continue }
+                $failedFile = Join-Path $LogDir 'merge-sweep-failed.txt'
+                if ((Test-Path -LiteralPath $failedFile) -and (Select-String -LiteralPath $failedFile -SimpleMatch $sha -Quiet)) { continue }
                 git rev-parse -q --verify refs/remotes/origin/dev 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0 -and $base -ne 'dev') { Write-Log "[SKIP-BASE] PR #$num base=$base ($url)"; continue }
-
-                # 충돌 판정과 머지는 로컬 git 으로 한다(체크아웃·작업 트리를 건드리지 않는다).
-                git fetch -q origin "+refs/heads/$($base):refs/remotes/origin/$base" "+refs/heads/$($head):refs/remotes/origin/$head" 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { Write-Log "[FAILED] PR #$num fetch failed ($url)"; continue }
-                $tree = git merge-tree --write-tree "origin/$base" "origin/$head" 2>$null
+                if ($LASTEXITCODE -eq 0) { git merge-tree --write-tree origin/dev $sha 2>$null | Out-Null }
+                else { git merge-tree --write-tree origin/HEAD $sha 2>$null | Out-Null }
                 if ($LASTEXITCODE -ne 0) {
                     Write-Log "[SKIP-CONFLICT] PR #$num $title ($url) — conflicting, not touched (handled separately by PR gate sweep)"
                     continue
                 }
                 if ($DryRun) { Write-Log "[DRY-RUN] would merge PR #$num $title ($url)"; continue }
                 try {
-                    $commit = git commit-tree "$(@($tree)[0])" -p "origin/$base" -p "origin/$head" -m "Merge pull request #$num from $head" -m "$title"
-                    if ($LASTEXITCODE -ne 0) { Write-Log "[FAILED] PR #$num commit-tree failed"; continue }
-                    $mergeOut = git push -q origin "$($commit):refs/heads/$base" 2>&1
-                    if ($LASTEXITCODE -ne 0) { Write-Log "[FAILED] PR #$num merge failed: $mergeOut"; continue }
-                    Write-Log "[MERGED] PR #$num $title ($url)"
-                    if (@('main', 'master', 'dev', 'stg', 'prod') -notcontains $head) {
-                        git push -q origin --delete $head 2>&1 | Out-Null
-                    }
+                    $mergeOut = gh pr merge $num --squash --delete-branch --match-head-commit $sha 2>&1
+                    if ($LASTEXITCODE -eq 0) { Write-Log "[MERGED] PR #$num $title ($url)" }
+                    else { Add-Content -LiteralPath $failedFile -Value $sha; Write-Log "[FAILED] PR #$num merge failed: $mergeOut" }
                 } catch {
                     Write-Log "[FAILED] PR #$num merge failed: $($_.Exception.Message)"
                 }

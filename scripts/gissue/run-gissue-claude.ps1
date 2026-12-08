@@ -3858,10 +3858,12 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                 $prevEap = $ErrorActionPreference
                 try {
                     $ErrorActionPreference = 'Continue'
-                    $json = (& gh pr list --repo $ownerRepo --state open --json number,mergeable,statusCheckRollup --limit 200 2>$null | Out-String)
+                    Push-Location $repo
+                    try { $json = (& node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') pr list --state open --json number,mergeable,statusCheckRollup --limit 200 2>$null | Out-String) }
+                    finally { Pop-Location }
                     $ghExit = $LASTEXITCODE
                 } finally { $ErrorActionPreference = $prevEap }
-                if ($ghExit -ne 0) { throw "gh pr list 실패($ownerRepo, exit=$ghExit)" }
+                if ($ghExit -ne 0) { throw "git PR 조회 실패($ownerRepo, exit=$ghExit)" }
                 foreach ($p in @(ConvertTo-GissueJsonArray $json)) { if ($p) { $prs += $p } }
             }
             return ,$prs

@@ -307,7 +307,7 @@ function Get-PrUpdatedAtHours($isn, $repos) {
     foreach ($repo in $repos) {
         Push-Location $repo
         try {
-            $broad = gh pr list --state open --search "giip-$isn" --json headRefName,title,updatedAt 2>$null
+            $broad = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') pr list --state open --search "giip-$isn" --json headRefName,title,updatedAt 2>$null
             if ($LASTEXITCODE -eq 0 -and $broad) {
                 $arr = $broad | ConvertFrom-Json
                 foreach ($pr in @($arr)) {
