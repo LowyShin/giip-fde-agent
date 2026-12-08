@@ -19,7 +19,7 @@ GitHub API를 사용할 때마다 사용 이력을 남기고 CSN별 합산을 �
    - 로그 기본 경로: `~/workspace/github-api-usage/log.jsonl` (환경 변수 `GITHUB_API_USAGE_LOG`로 변경 가능). append-only, 수정·삭제 금지.
    - route가 gh/api면 `gh api rate_limit` 스냅샷(GraphQL·Core 사용/한도/잔여)이 자동 첨부된다.
    - 소급 기록은 op 끝에 `(소급 기록)`을 붙인다.
-2. gh를 쓸 수밖에 없는 경우(PR 생성·머지 등)에는, 작업한 GIIP 이슈의 코멘트에도 그 시점의 한도 사용량을 숫자로 남긴다 (GraphQL 사용/한도·잔여·리셋, Core 사용/한도, 계정 합산이라 이슈별 분리가 아니라는 주석 포함).
+2. gh를 쓸 수밖에 없는 경우(git·커넥터로 안 되는 PR 생성 등 — 머지는 로컬 git이 기본이다)에는, 작업한 GIIP 이슈의 코멘트에도 그 시점의 한도 사용량을 숫자로 남긴다 (GraphQL 사용/한도·잔여·리셋, Core 사용/한도, 계정 합산이라 이슈별 분리가 아니라는 주석 포함).
 3. 합산 확인: `gh_usage_log.py summary` — CSN별 × 경로별 건수와 관련 이슈, 최신 스냅샷을 출력한다. 게시본은 giipprj-hub `wiki/github-api-usage.md`이며 일일 리포트 주기로 갱신한다.
 
 ## 주의
