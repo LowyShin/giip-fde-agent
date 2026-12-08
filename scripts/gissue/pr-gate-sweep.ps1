@@ -416,8 +416,8 @@ $history
 
 다음 작업자가 그대로 실행 가능한 체크리스트:
 - [ ] 이 isn 에 대응하는 브랜치 bot/task-giip-$isn(또는 동등한 브랜치)로 실제 커밋을 푸시했는가
-- [ ] 그 브랜치로 담당 nested 레포에 실제로 PR 을 열었는가(gh pr create)
-- [ ] gh pr list --head bot/task-giip-$isn --state all 로 PR 존재를 직접 재확인했는가
+- [ ] 그 브랜치로 담당 nested 레포에 실제로 PR 을 열었는가(PR 은 사람이 compare URL 에서 연다 — 사용자 지시 2026-12-08)
+- [ ] git ls-remote origin refs/heads/bot/task-giip-$isn 로 브랜치가 원격에 있는지 직접 재확인했는가
 - [ ] 만약 이 이슈가 PR 이 필요 없는 설계 결정/조사/코멘트-답변형이면, 그 사유를 명시적으로
       코멘트에 남겼는가(그 경우 이 게이트가 다시 튕기지 않는다)
 
@@ -697,6 +697,16 @@ function Invoke-GatedRevertGate($isn, $comments, $tally, $legacyLabel, $issueCon
         Write-SweepLog "isn=${isn}: [CHECKLIST-GATED] 오류(무시, 전이 없음): $($_.Exception.Message)"
         return 'skipped'
     }
+}
+
+# ── [NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 ──
+# 이 스윕의 모든 쓰기(REVIEW→READY 되돌림·체크리스트 코멘트·보고형 DONE 확정·NEEDS_DECISION 에스컬레이션)는
+# "대응 PR 이 없다/PR 의 diff 가 요구와 어긋난다"는 GitHub PR 목록·diff 조회 결과에서 출발한다. gh 를 제거한 지금은
+# 그 조회가 불가능하고, 조회 불가를 "PR 없음"으로 읽으면 멀쩡한 REVIEW 를 일괄 되돌리는 오발동이 난다(giip #2504 사고 계열).
+# 따라서 판정 불가 = 아무것도 하지 않는다: 진입 즉시 로그만 남기고 종료한다(이슈 상태·코멘트 변경 0건).
+if (-not (Test-GissuePrJudgementAvailable)) {
+    Write-SweepLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (pr-gate-sweep: REVIEW 큐를 건드리지 않고 종료)"
+    return
 }
 
 # ── 진단 모드: 단일 isn 의 PR 존재 여부만 출력(상태 변경 없음) ──

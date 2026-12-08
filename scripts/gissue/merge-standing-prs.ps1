@@ -1,26 +1,22 @@
-﻿# merge-standing-prs.ps1 — 지정된 레포 목록의 "열려있고 깨끗하게 머지 가능한" PR을 자동 머지한다.
+﻿# merge-standing-prs.ps1 — (비활성) 지정된 레포 목록의 "열려있고 깨끗하게 머지 가능한" PR 자동 머지 스윕
 #
-# 목적: 매시 :07 gissue 스케줄러 실행의 "가장 첫 동작"으로, run-gissue-claude.ps1 이 이 실행의
-# csn-projects.json 에 등록된 모든 workdir 를 -RepoPaths 로 넘겨 호출한다. 그 레포들에 열려있는
-# GitHub PR 중 mergeable=MERGEABLE(충돌 없음, 검사 통과)인 것을 즉시 squash 머지해, PR이 리뷰
-# 없이 쌓이는 것을 방지하는 안전망이다.
+# [NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 스크립트는 진입 즉시 로그만 남기고 종료한다(머지 0건).
 #
-# 이 스크립트는 어떤 레포에서도 코드를 작성/수정하지 않는다 — `gh pr list`/`gh pr merge` 로 GitHub
-# API 를 통해서만 동작하며 로컬 체크아웃/브랜치 전환이 필요 없다(로컬 워킹트리를 건드리지 않는다).
-# 성역(코드 수정 금지) 지정 레포라도 "이미 열려 있는 PR을 머지"하는 것은 코드 수정/편집 행위가 아니므로
-# (PR 콘텐츠는 이미 사람 또는 이전 세션이 만들어 리뷰 가능한 상태로 올려둔 것) 대상에서 제외할 필요는
-# 없다 — 제외하고 싶으면 호출부(-RepoPaths)에서 그 경로를 빼면 된다.
+# 용도(종전): 매시 :07 gissue 스케줄러 실행의 "가장 첫 동작"으로, run-gissue-claude.ps1 이 csn-projects.json 의 모든
+#   workdir 를 -RepoPaths 로 넘겨 호출했다. 그 레포들에 열려있는 GitHub PR 중 충돌 없는 것을 squash 머지해 PR 이
+#   리뷰 없이 쌓이는 것을 막는 안전망이었다.
+# 처리(종전): 레포마다 `gh api repos/{owner}/{repo}/pulls?state=open` 으로 열린 PR 목록(번호·제목·draft·head/base·fork)을
+#   얻고, draft/fork/base 가 dev 가 아닌 PR 은 건너뛴 뒤, `git fetch` + `git merge-tree --write-tree` 로 충돌을 판정해
+#   `git commit-tree` + `git push origin <commit>:refs/heads/<base>` 로 머지하고 head 브랜치를 원격 삭제했다
+#   (머지·충돌 판정은 giip 7881 / 커밋 9f62c5e 에서 이미 gh 없이 git 이었다).
+# 저장처(종전): 로그 scripts/gissue/logs/gissue_merge_sweep.log, GitHub API 사용 이력 .agent/skills/github-api-usage-log.
+# 소비처(종전): 사람(로그), run-gissue-claude.ps1 의 회차 시작 단계.
+# 왜 안 쓰이게 됐나: 열린 PR 목록(draft 여부·base·fork)은 git 만으로는 알 수 없고, 이 정보를 얻는 `gh api` 호출이
+#   GitHub API 한도 소진 반복 마비의 원인이었다(사용자 지시 2026-12-08: 스케줄러 gh 제거). 판정 불가 = 아무것도 하지 않는다.
+# 종전 본문: git 커밋 c4aa58a 의 scripts/gissue/merge-standing-prs.ps1. 되살리려면 PR 목록을 얻는 gh 외 수단이 먼저 필요하다.
 #
-# 동작: 레포마다 열린 PR을 조회해 mergeable 값에 따라 분기한다.
-#   - MERGEABLE   → squash 머지(+ 브랜치 삭제). -DryRun 이면 머지하지 않고 로그만 남긴다.
-#   - CONFLICTING → 건드리지 않는다(별도의 PR 게이트 스윕(pr-gate-sweep.ps1)이 처리).
-#   - UNKNOWN     → GitHub가 아직 계산 중. 이 실행에서는 재시도하지 않고 다음 :07에 재확인.
-#   - 그 외 값    → 방어적으로 그대로 로그만 남기고 건너뛴다.
-# 레포/PR 단위 실패가 전체 스윕을 절대 죽이지 않는다 — 무엇이 잘못되든 로그만 남기고 다음으로 넘어간다.
-#
-# [PowerShell 5.1 주의] -RepoPaths 는 이 스크립트를 `& script.ps1 -RepoPaths $array` 형태로 같은
-# 프로세스 안에서 직접 호출해야 배열 전체가 바인딩된다. `powershell.exe -File script.ps1 -RepoPaths
-# $array` 로 새 프로세스를 띄우면 배열의 첫 원소만 바인딩되고 나머지는 조용히 유실된다(실측 확인).
+# 호출부 계약은 그대로다: `& script.ps1 -RepoPaths $array [-DryRun]` 로 같은 프로세스에서 호출되며, 이 스크립트는
+#   `exit` 를 쓰지 않고 `return` 으로 끝난다(호출한 러너를 죽이지 않는다 — 종료 의미상 코드 0).
 
 param(
     [string[]]$RepoPaths = @(),
@@ -41,87 +37,5 @@ function Write-Log($msg) {
     Write-Output $line
 }
 
-foreach ($repoPath in $RepoPaths) {
-    try {
-        if (-not (Test-Path -LiteralPath $repoPath)) {
-            Write-Log "SKIP: 경로 없음 ($repoPath)"
-            continue
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $repoPath '.git'))) {
-            Write-Log "SKIP: git 레포 아님 ($repoPath)"
-            continue
-        }
-
-        Push-Location -LiteralPath $repoPath
-        try {
-            # 열린 PR 인지·draft 인지는 git 에 없는 정보라 REST 1회로 조회한다(GraphQL 미사용, rule 62).
-            $prJson = $null
-            try {
-                $prJson = gh api 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '[.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref, fork: (.head.repo.full_name != .base.repo.full_name)}]' 2>&1
-                $listExit = $LASTEXITCODE
-                $usageLog = Join-Path $Root '../../.agent/skills/github-api-usage-log/scripts/gh_usage_log.py'
-                try { python3 $usageLog add --csn 70418 --route gh --op "merge-sweep: open PR list ($repoPath)" 2>&1 | Out-Null } catch {}
-                if ($listExit -ne 0) {
-                    Write-Log "ERROR: 열린 PR 조회 실패 ($repoPath): $prJson"
-                    continue
-                }
-            } catch {
-                Write-Log "ERROR: 열린 PR 조회 예외 ($repoPath): $($_.Exception.Message)"
-                continue
-            }
-
-            $prs = $null
-            try {
-                $prs = $prJson | ConvertFrom-Json
-            } catch {
-                Write-Log "ERROR: gh pr list 응답 파싱 실패 ($repoPath): $($_.Exception.Message)"
-                continue
-            }
-
-            if (-not $prs -or @($prs).Count -eq 0) {
-                Write-Log "OK: 열린 PR 없음 ($repoPath)"
-                continue
-            }
-
-            foreach ($pr in @($prs)) {
-                $num   = $pr.number
-                $title = $pr.title
-                $url   = $pr.url
-                $head  = "$($pr.head)"
-                $base  = "$($pr.base)"
-
-                if ($pr.draft) { Write-Log "[SKIP-DRAFT] PR #$num $title ($url)"; continue }
-                if ($pr.fork)  { Write-Log "[SKIP-FORK] PR #$num $title ($url)"; continue }
-                # dev 브랜치가 있는 레포는 base=dev 만 머지한다(stg/main 승급은 자동 머지 대상이 아니다).
-                git rev-parse -q --verify refs/remotes/origin/dev 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0 -and $base -ne 'dev') { Write-Log "[SKIP-BASE] PR #$num base=$base ($url)"; continue }
-
-                # 충돌 판정과 머지는 로컬 git 으로 한다(체크아웃·작업 트리를 건드리지 않는다).
-                git fetch -q origin "+refs/heads/$($base):refs/remotes/origin/$base" "+refs/heads/$($head):refs/remotes/origin/$head" 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { Write-Log "[FAILED] PR #$num fetch failed ($url)"; continue }
-                $tree = git merge-tree --write-tree "origin/$base" "origin/$head" 2>$null
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Log "[SKIP-CONFLICT] PR #$num $title ($url) — conflicting, not touched (handled separately by PR gate sweep)"
-                    continue
-                }
-                if ($DryRun) { Write-Log "[DRY-RUN] would merge PR #$num $title ($url)"; continue }
-                try {
-                    $commit = git commit-tree "$(@($tree)[0])" -p "origin/$base" -p "origin/$head" -m "Merge pull request #$num from $head" -m "$title"
-                    if ($LASTEXITCODE -ne 0) { Write-Log "[FAILED] PR #$num commit-tree failed"; continue }
-                    $mergeOut = git push -q origin "$($commit):refs/heads/$base" 2>&1
-                    if ($LASTEXITCODE -ne 0) { Write-Log "[FAILED] PR #$num merge failed: $mergeOut"; continue }
-                    Write-Log "[MERGED] PR #$num $title ($url)"
-                    if (@('main', 'master', 'dev', 'stg', 'prod') -notcontains $head) {
-                        git push -q origin --delete $head 2>&1 | Out-Null
-                    }
-                } catch {
-                    Write-Log "[FAILED] PR #$num merge failed: $($_.Exception.Message)"
-                }
-            }
-        } finally {
-            Pop-Location
-        }
-    } catch {
-        Write-Log "[ERROR] repo $($repoPath): $($_.Exception.Message)"
-    }
-}
+Write-Log "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (merge-standing-prs: 대상 레포 $(@($RepoPaths).Count)개, 머지 0건)"
+return

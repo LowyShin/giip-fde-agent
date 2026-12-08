@@ -147,33 +147,11 @@ function Parse-FileScopeVerdicts($text, $targetPaths) {
 #   - merged 는 제외 : 이미 main 에 들어간 변경은 귀속 안내가 필요 없다(중복 코멘트만 늘어난다).
 # gh 의 `--state closed` 는 merged 까지 포함하므로 mergedAt 이 null 인 것만 남긴다.
 function Get-CandidatePrs($repo, $slug, $excludePrNumber, $limit = 100) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    $out = @()
-    Push-Location $repo
-    try {
-        foreach ($state in @('open', 'closed')) {
-            $json = gh pr list @repoArgs --state $state --json number,url,title,headRefName,state,mergedAt,files --limit $limit 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $json) { continue }
-            # [PS 5.1 함정] `@($json | ConvertFrom-Json)` 는 쓰지 말 것 — PowerShell 5.1 의
-            # ConvertFrom-Json 은 JSON 배열을 "요소 100개" 가 아니라 "배열 객체 1개" 로 파이프에 흘린다.
-            # 그래서 @() 로 감싸면 Count 가 항상 1 이 되어 목록이 통째로 사라진다(2026-09-14 실측:
-            # 후보 PR 100건이 0건으로 보였다). 먼저 변수에 대입해 배열로 만든 뒤 @() 로 감싼다.
-            $parsed = $json | ConvertFrom-Json
-            foreach ($pr in @($parsed)) {
-                if ($pr.mergedAt) { continue }                      # merged 제외
-                if ([int]$pr.number -eq [int]$excludePrNumber) { continue }
-                $out += [pscustomobject]@{
-                    number      = [int]$pr.number
-                    url         = $pr.url
-                    title       = $pr.title
-                    headRefName = $pr.headRefName
-                    state       = $pr.state
-                    paths       = @(@($pr.files) | ForEach-Object { $_.path })
-                }
-            }
-        }
-    } catch { } finally { Pop-Location }
-    return $out
+    # [NO-GH] 사용자 지시 2026-12-08: 종전 본문은 `gh pr list --state open|closed --json ...files` 로 후보 PR 을 모았다
+    #   (PS 5.1 ConvertFrom-Json 배열 함정 주의 주석 포함 — 커밋 c4aa58a 참고). gh 제거 후에는 PR 목록을 알 수 없어
+    #   빈 목록을 돌려준다. 빈 목록은 "후보 없음 = 코멘트/종료 대상 없음"이므로 쓰기 오발동이 없다.
+    Write-Host '[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (동시 변경 후보 PR 조회)'
+    return @()
 }
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -361,15 +339,8 @@ $action
 
 # PR 에 이미 이 마커 + 이 상대 PR 번호를 담은 귀속 코멘트가 있는지(중복 방지).
 function Test-PrAlreadyAttributed($repo, $slug, $prNumber, $counterpartNumber) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    Push-Location $repo
-    try {
-        $json = gh pr view $prNumber @repoArgs --json comments 2>$null
-        if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
-        foreach ($c in @(($json | ConvertFrom-Json).comments)) {
-            $body = "$($c.body)"
-            if ($body.Contains($script:AttributionMarker) -and $body -match "#$counterpartNumber(?!\d)") { return $true }
-        }
-    } catch { } finally { Pop-Location }
-    return $false
+    # [NO-GH] 사용자 지시 2026-12-08: 종전 본문은 `gh pr view <n> --json comments` 로 PR 코멘트를 읽어 마커 중복을 확인했다.
+    #   조회 불가이므로 보수적으로 "이미 귀속됨"($true)을 돌려줘 중복 코멘트(쓰기)를 막는다.
+    Write-Host '[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (PR 코멘트 중복 확인)'
+    return $true
 }

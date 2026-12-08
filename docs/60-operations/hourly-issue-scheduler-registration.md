@@ -122,7 +122,7 @@ Get-Content -Tail 20 -Encoding UTF8 .\scripts\gissue\logs\gissue_csn<CSN번호>.
    | `.example` 를 복사만 하고 값 미기입 | `[PREFLIGHT-FAIL]` + **어느 항목이 왜 잘못됐는지 항목별로** 제시 | 2 |
    | 일부 CSN 항목만 잘못됨 | `[PREFLIGHT-WARN]` + 그 항목만 건너뛰고 나머지는 정상 처리 | 0 |
    | `giip-accounts.json` 없음 | `[PREFLIGHT-WARN]` + 복사 명령(이슈 관련 단계는 전부 SKIP 됨) | 0 |
-   | `node` / `gh` 미설치 | `[PREFLIGHT-WARN]` + 각 도구의 용도 | 0 |
+   | `node` 미설치 | `[PREFLIGHT-WARN]` + 도구의 용도 (`gh` 는 2026-12-08 사용자 지시로 점검 대상에서 제외) | 0 |
    | bash 해석 성공 | `[PREFLIGHT] bash 해석됨: <절대경로>` (경고 아님) | 0 |
    | bash 후보 전부 실패 | `[PREFLIGHT-WARN]` + 설치 URL + 죽는 단계 명시 | 0 |
 

@@ -121,7 +121,9 @@ async function main() {
       `이 상태로 진행하면 모든 REVIEW 이슈가 거짓으로 "PR 없음" 처리되므로 중단합니다.`);
     process.exit(2);
   }
-  const report = { checkedAt: new Date().toISOString(), csns: [], suspects: [], ok: [] };
+  // [NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — PR 조회(gh)가 없어 대부분 undetermined 가 된다.
+  //   undetermined = 조회 불가(= PR 없음 단정 금지). suspects(거짓 REVIEW 의심·--comment 대상)에는 넣지 않는다.
+  const report = { checkedAt: new Date().toISOString(), csns: [], suspects: [], ok: [], undetermined: [] };
 
   for (const acct of accounts) {
     let issues = [];
@@ -136,12 +138,15 @@ async function main() {
       // 실제 판정은 규약 브랜치 + 넓은검색 재필터 양쪽을 본다(giip #2464).
       const branch = `bot/task-giip-${isn}`;
       const hits = [];
+      let undetermined = false;
       for (const repo of activeRepos) {
         const { ok, prs, how } = findIssuePrsInRepo(repo.root, isn);
-        if (ok && prs.length) hits.push(...prs.map(p => ({ repo: repo.name, matchedBy: how, ...p })));
+        if (!ok) { undetermined = true; continue; }   // 조회 불가는 "PR 없음"이 아니다
+        if (prs.length) hits.push(...prs.map(p => ({ repo: repo.name, matchedBy: how, ...p })));
       }
       const rec = { csn: acct.csn, isn, title: it.title || '', branch, prs: hits };
       if (hits.length) report.ok.push(rec);
+      else if (undetermined) report.undetermined.push(rec);   // [NO-GH] 판정 불가 — 의심 목록·코멘트에 넣지 않는다
       else report.suspects.push(rec);
     }
   }
@@ -153,6 +158,7 @@ async function main() {
     for (const c of report.csns) console.log(`  csn ${c.csn}: REVIEW ${c.reviewCount}건`);
     console.log(`\n✅ PR 반영 확인: ${report.ok.length}건`);
     for (const r of report.ok) console.log(`   #${r.isn} [csn ${r.csn}] ${r.prs.map(p => `${p.repo}#${p.number}(${p.state},${p.matchedBy})`).join(', ')} — ${r.title.slice(0, 40)}`);
+    if (report.undetermined.length) console.log(`\n[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (PR 존재 판정 불가 ${report.undetermined.length}건: ${report.undetermined.map(r => `#${r.isn}`).join(', ')})`);
     console.log(`\n🚨 PR 없음(거짓 REVIEW 의심): ${report.suspects.length}건`);
     for (const r of report.suspects) console.log(`   #${r.isn} [csn ${r.csn}] 규약브랜치(${r.branch})·넓은검색 모두 무매치 — ${r.title.slice(0, 50)}`);
     console.log('');

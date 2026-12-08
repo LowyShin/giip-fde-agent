@@ -261,26 +261,14 @@ function Invoke-PresweepIssue($iss) {
     $prUrl = ''
 
     # 병합된 PR 정보 조회 (검증용 로그/코멘트에 사용)
-    foreach ($repo in $repos) {
-        $isnRe = "(?<!\d)$isn(?!\d)"
-        $isnBodyRe = "#$isn(?!\d)"
-        $exact = Invoke-GhPrQuery $repo @('pr', 'list', '--head', "bot/task-giip-$isn", '--state', 'merged', '--json', 'number,url,title')
-        if ($exact.Count -gt 0) {
-            $prRepo = $repo
-            $prNumber = [int]$exact[0].number
-            $prUrl = "$($exact[0].url)"
-            break
-        }
-        $broad = Invoke-GhPrQuery $repo @('pr', 'list', '--state', 'merged', '--search', "giip-$isn", '--json', 'number,url,title')
-        foreach ($pr in $broad) {
-            if (($pr.headRefName -and $pr.headRefName -match $isnRe) -or ($pr.title -and $pr.title -match $isnRe) -or ($pr.body -and $pr.body -match $isnBodyRe)) {
-                $prRepo = $repo
-                $prNumber = [int]$pr.number
-                $prUrl = "$($pr.url)"
-                break
-            }
-        }
-        if ($prNumber -gt 0) { break }
+    # [NO-GH] 사용자 지시 2026-12-08: 종전엔 `gh pr list --state merged` 로 PR 번호/URL 을 얻었다. 이제 git 머지 증거
+    #   (Get-GitMergedEvidenceForIsn: 기준 브랜치 커밋 메시지 흔적 / 머지된 원격 브랜치)로 근거를 적고 PR 번호는 모른다(0).
+    $gitEv = Get-GitMergedEvidenceForIsn $isn $repos
+    $evFirst = @($gitEv.Candidates) | Select-Object -First 1
+    $evText = ''
+    if ($evFirst) {
+        $prRepo = "$($evFirst.repo)"
+        $evText = if ($evFirst.how -eq 'git-log') { "기준 브랜치 커밋 $("$($evFirst.sha)".Substring(0, [Math]::Min(10, "$($evFirst.sha)".Length))) `"$($evFirst.title)`"" } else { "머지된 원격 브랜치 $($evFirst.headRefName)" }
     }
 
     $repoDisplay = if ($prRepo) { Split-Path -Leaf $prRepo } else { 'unknown' }
@@ -288,8 +276,8 @@ function Invoke-PresweepIssue($iss) {
         "[REVIEW-MERGED-AUTODONE] (처리 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))",
         "병합완료 REVIEW 이슈 자동 DONE 처리 (giip #3556 사전필터 — Phase 1 사전필터).",
         "판정 근거:",
-        "  (a) 대응 PR 번호: #$prNumber (${repoDisplay})",
-        "  (b) 머지 확인: gh PR 병합 상태 = merged",
+        "  (a) 대응 머지 증거(git): $evText (${repoDisplay})",
+        "  (b) 머지 확인: git 기준 브랜치에 머지된 흔적 확인(GitHub API 미사용 — 사용자 지시 2026-12-08)",
         "  (c) 사람 확인 문구 없음: Get-HumanConfirmSignal 탐지 결과 = 없음(EXACT 부분일치 기준)",
         "  (d) 분류: Modification",
         "이 결정적 자동 종료는 LLM 호출 없이 규칙 기반으로 수행됐습니다.",
@@ -297,7 +285,7 @@ function Invoke-PresweepIssue($iss) {
     )
     $body = $bodyLines -join "`n"
 
-    Write-PresweepLog "isn=${isn}: 조건 충족 — #$prNumber (${repoDisplay}) merged, 사람 확인 문구 없음 — DONE 전이$(if(-not $IsLive){' [DRYRUN]'})"
+    Write-PresweepLog "isn=${isn}: 조건 충족 — git 머지 증거 ($evText, ${repoDisplay}), 사람 확인 문구 없음 — DONE 전이$(if(-not $IsLive){' [DRYRUN]'})"
 
     if (-not $IsLive) { return }
 

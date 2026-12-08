@@ -11,8 +11,8 @@
 #   되지 않는다(squash 커밋은 별도 새 커밋이라 `git merge-base --is-ancestor`/`rev-list --count
 #   origin/main..<branch>` 로는 "머지 안 됨(ahead>0)"으로 오판된다 — 실제로 오늘 세션에서 이 방법으로
 #   giip #2207/#2208 이 이미 머지됐는데도 미머지로 오판될 뻔한 사례를 발견했다). 그래서 이 스크립트는
-#   ahead-count 를 쓰지 않고, `gh pr list --state merged --json headRefName` 로 그 브랜치명이 실제로
-#   머지된 PR 목록에 있는지 직접 확인한다.
+#   ahead-count 를 쓰지 않고, git 만으로(lib/git-merged-branches.mjs: 머지 커밋 부모 / squash patch-id) 그 브랜치가
+#   기준 브랜치에 실제로 머지됐는지 확인한다(giip 7881 에서 `gh pr list --state merged` 를 대체 — 사용자 지시 2026-12-08: gh 제거).
 #
 # 안전 원칙(무인 삭제 금지 — 사람 미완료 작업일 수 있음):
 #   - 머지 확인된 것만 자동 삭제(worktree remove + 로컬/원격 브랜치 삭제). 확인 없이 바로 삭제하되,
