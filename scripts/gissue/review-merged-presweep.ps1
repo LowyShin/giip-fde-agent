@@ -289,7 +289,7 @@ function Invoke-PresweepIssue($iss) {
         "병합완료 REVIEW 이슈 자동 DONE 처리 (giip #3556 사전필터 — Phase 1 사전필터).",
         "판정 근거:",
         "  (a) 대응 PR 번호: #$prNumber (${repoDisplay})",
-        "  (b) 머지 확인: gh PR 병합 상태 = merged",
+        "  (b) 머지 확인: git merge-base --is-ancestor origin/<head> origin/<base> (gh 불가)",
         "  (c) 사람 확인 문구 없음: Get-HumanConfirmSignal 탐지 결과 = 없음(EXACT 부분일치 기준)",
         "  (d) 분류: Modification",
         "이 결정적 자동 종료는 LLM 호출 없이 규칙 기반으로 수행됐습니다.",

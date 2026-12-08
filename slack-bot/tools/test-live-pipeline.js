@@ -63,7 +63,8 @@ function haveProvider() {
 
 function haveGitHub() {
   if (process.env.GITHUB_TOKEN) return true;
-  const r = spawnSync('gh', ['auth', 'status'], { encoding: 'utf8', windowsHide: true });
+  // [gh 제거 2026-12-08] gh auth status → git 으로 원격 접근 가능 여부만 확인(PR 권한은 확인 불가: UNAVAILABLE(no gh)).
+  const r = spawnSync('git', ['ls-remote', '--exit-code', 'origin', 'HEAD'], { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   return r.status === 0;
 }
 

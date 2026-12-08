@@ -164,27 +164,65 @@ function Test-ValidPrNumber($number) {
 #   합쳐 세 판정기가 같은 입력을 같은 방식으로 받게 한다.
 # 실패(레포 없음/gh 비정상 종료/파싱 실패)는 전부 빈 목록이다 — 예외를 밖으로 던지지 않는다.
 function Invoke-GhPrQuery($repoSpec, $ghArgs) {
+    # [gh 제거 2026-12-08] 함수명은 호출부 호환을 위해 유지하지만 gh 는 부르지 않는다 — plain git 으로 번역한다
+    #   (매핑표 scripts/gissue/GH_TO_GIT.md). 번역하는 인자 모양:
+    #     pr list --head B ...        → git ls-remote --heads <remote> B  (+ 로컬이면 머지 커밋 제목에서 PR 번호 복원)
+    #     pr list --search giip-N ... → git ls-remote --heads <remote> '*giip-N*' (브랜치명 필터만; 제목/본문 검색은 UNAVAILABLE)
+    #     pr view N ...               → git ls-remote <remote> refs/pull/N/head (존재만; state/title/body 는 UNAVAILABLE)
+    #   PR 번호는 git 에 없다: 머지된 PR 은 번호를 복원하고, 미머지 브랜치는 number=0 + branchOnly=$true 로 낸다
+    #   (번호를 꾸며내지 않는다 — Test-ValidPrNumber 가 0 을 거부하므로 번호가 필요한 경로는 그 행을 쓰지 않는다).
+    #   그 외 인자 모양은 빈 목록 + 사유 로그(UNAVAILABLE(no gh)) — 조용히 통과시키지 않는다.
     $spec = "$repoSpec"
     if ($spec.Trim() -eq '') { return @() }   # 빈 스펙은 조회 불가(Test-Path 가 빈 문자열에 예외를 낸다)
-    if ($spec -match '^slug:(.+)$') {
-        # 로컬 clone 이 없는 레포: --repo 로 직접 조회한다(cwd 무관).
-        $slug = $Matches[1].Trim()
-        try {
-            $out = & gh @ghArgs --repo $slug 2>$null
-            if ($LASTEXITCODE -ne 0) { return @() }
-            return @(ConvertFrom-GhJsonRows $out)
-        } catch { return @() }
-    }
-    if (-not (Test-Path $spec)) { return @() }
-    Push-Location $spec
-    try {
-        $out = & gh @ghArgs 2>$null
+    $slug = $null; $local = $null
+    if ($spec -match '^slug:(.+)$') { $slug = $Matches[1].Trim() }
+    elseif (Test-Path $spec) { $local = $spec }
+    else { return @() }
+    $a = @($ghArgs)
+    if ($a.Count -lt 2 -or $a[0] -ne 'pr') { Write-Host "[gissue-audit-lib] UNAVAILABLE(no gh): $($a -join ' ')"; return @() }
+    $remote = if ($slug) { "https://github.com/$slug.git" } else { 'origin' }
+    $gitBase = if ($local) { @('-C', $local) } else { @() }
+    function Get-Heads($pattern) {
+        $o = & git @gitBase ls-remote --heads $remote $pattern 2>$null
         if ($LASTEXITCODE -ne 0) { return @() }
-        return @(ConvertFrom-GhJsonRows $out)
+        return @(@($o) | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[1] -replace '^refs/heads/', '' })
+    }
+    function New-BranchRow($name) {
+        $num = 0; $state = 'OPEN'
+        if ($local) {
+            $subj = "$(& git @gitBase log origin/HEAD --merges -E "--grep=from [^ ]*/$([regex]::Escape($name))$" --format=%s -n 1 2>$null)"
+            if ($subj -match '#(d+)') { $num = [int64]$Matches[1]; $state = 'MERGED' }
+            else {
+                & git @gitBase merge-base --is-ancestor "origin/$name" origin/HEAD 2>$null
+                if ($LASTEXITCODE -eq 0) { $state = 'MERGED' }
+            }
+        }
+        $url = if ($slug) { "https://github.com/$slug/tree/$name" } else { '' }
+        return [pscustomobject]@{ number = $num; state = $state; url = $url; title = ''; body = ''; headRefName = $name; mergedAt = $(if ($state -eq 'MERGED') { 'unknown' } else { $null }); branchOnly = ($num -eq 0) }
+    }
+    try {
+        if ($local) { & git @gitBase fetch -q origin 2>$null | Out-Null }
+        if ($a[1] -eq 'list') {
+            $hi = [array]::IndexOf($a, '--head')
+            if ($hi -ge 0 -and $hi + 1 -lt $a.Count) {
+                $b = "$($a[$hi + 1])"
+                return @(Get-Heads $b | Where-Object { $_ -eq $b } | ForEach-Object { New-BranchRow $_ })
+            }
+            $si = [array]::IndexOf($a, '--search')
+            if ($si -ge 0 -and $si + 1 -lt $a.Count) {
+                return @(Get-Heads "*$($a[$si + 1])*" | ForEach-Object { New-BranchRow $_ })
+            }
+        } elseif ($a[1] -eq 'view' -and $slug -and (Test-ValidPrNumber $a[2])) {
+            $o = & git ls-remote $remote "refs/pull/$($a[2])/head" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $o) {
+                return @([pscustomobject]@{ number = [int64]$a[2]; state = 'UNKNOWN'; url = "https://github.com/$slug/pull/$($a[2])"; title = ''; body = ''; headRefName = ''; mergedAt = $null })
+            }
+            return @()
+        }
+        Write-Host "[gissue-audit-lib] UNAVAILABLE(no gh): $($a -join ' ')"
+        return @()
     } catch {
         return @()
-    } finally {
-        Pop-Location
     }
 }
 
@@ -305,8 +343,9 @@ function Get-LegacyIssuePrCandidates($isn, $repos, $LinkTexts = @()) {
         # 1) 정확한 head 브랜치 매치(가장 신뢰도 높음 — 이 코드베이스의 브랜치 규약).
         $exact = Invoke-GhPrQuery $repo @('pr', 'list', '--head', "bot/task-giip-$isn", '--state', 'all', '--json', 'number,state,url,title,headRefName')
         foreach ($e in $exact) {
-            if (-not (Test-ValidPrNumber $e.number)) { continue }
-            $cands += @{ number = [int64]$e.number; slug = (Get-RepoSlugFromUrl $e.url); url = "$($e.url)"; title = "$($e.title)"; state = "$($e.state)"; headRefName = "$($e.headRefName)"; how = 'exact'; repo = "$repo"; merged = ("$($e.state)" -eq 'MERGED') }
+            # [gh 제거] 번호를 모르는 미머지 브랜치(branchOnly)는 "브랜치는 있으나 PR 번호 미상" 후보로 인정한다(how='exact-git').
+            if (-not (Test-ValidPrNumber $e.number) -and -not $e.branchOnly) { continue }
+            $cands += @{ number = [int64]$e.number; slug = (Get-RepoSlugFromUrl $e.url); url = "$($e.url)"; title = "$($e.title)"; state = "$($e.state)"; headRefName = "$($e.headRefName)"; how = $(if ($e.branchOnly) { 'exact-git' } else { 'exact' }); repo = "$repo"; merged = ("$($e.state)" -eq 'MERGED') }
         }
         if ($cands.Count -gt 0) { break }
         # 2) 넓은 검색 폴백(다르게 명명된 브랜치/본문 참조 대응).
@@ -694,7 +733,7 @@ function Get-PrDiffSummary($repo, $prNumber, $slug = $null) {
         $diffRaw = $null
         $fromGit = $false
         if ($pushed) {
-            # 로컬 clone 이 있으면 git 으로만 읽는다(rule 62). PR 끝은 refs/pull/N/head 로 받을 수 있다.
+            # git 으로만 읽는다(rule 62). PR 끝은 refs/pull/N/head 로 받을 수 있다.
             git fetch -q origin "refs/pull/$prNumber/head" 2>$null
             if ($LASTEXITCODE -eq 0) {
                 $tip = "$(git rev-parse FETCH_HEAD)"
@@ -712,13 +751,8 @@ function Get-PrDiffSummary($repo, $prNumber, $slug = $null) {
             }
         }
         if (-not $fromGit) {
-            # clone 이 없거나 git 으로 못 읽은 경우만 gh 를 쓴다.
-            $filesJson = gh pr view $prNumber @repoArgs --json files 2>$null
-            if ($LASTEXITCODE -eq 0 -and $filesJson) {
-                $filesObj = $filesJson | ConvertFrom-Json
-                $fileList = (@($filesObj.files) | ForEach-Object { "$($_.path) (+$($_.additions)/-$($_.deletions))" }) -join "`n"
-            }
-            $diffRaw = gh pr diff $prNumber @repoArgs 2>$null
+            # [gh 제거 2026-12-08] clone 이 없거나 git 으로 못 읽으면 대체 경로가 없다 → 빈 diff(호출부는 빈 diff 를 "근거 없음"으로 다룬다).
+            Write-Host "[gissue-audit-lib] UNAVAILABLE(no gh): PR #$prNumber diff 조회 불가(로컬 clone 없음/fetch refs/pull 실패)"
         }
         if ($diffRaw) {
             $diffText = ($diffRaw | Out-String)

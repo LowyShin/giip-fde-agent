@@ -114,7 +114,7 @@ Check 'H6 gair 환경변수 GISSUE_REPO_MAINT_GAIR 스위치가 있다' ($src -m
 Check 'H7 gair 베이스 URL 을 쓴다' ($src -match ([regex]::Escape('https://giipfaw.azurewebsites.net/api/gair'))) ''
 Check 'H8 gair 는 모델을 고정하지 않는다(--model 미지정)' (($src -match 'NoFixedModel') -and ($src -match 'ANTHROPIC_CUSTOM_HEADERS')) ''
 Check 'H9 AK 파생에 정본 경로 get-ak.sh 를 쓴다' ($src -match ([regex]::Escape("get-ak.sh"))) ''
-Check 'H10 [0]/[E] 조회에 gh pr list --json number,mergeable,statusCheckRollup 를 쓴다' ($src -match ([regex]::Escape('number,mergeable,statusCheckRollup'))) ''
+Check 'H10 [0]/[E] 조회는 gh 불가 → UNAVAILABLE(no gh) 로 fail-closed throw' ($src -match ([regex]::Escape('UNAVAILABLE(no gh): open PR mergeable/checks'))) ''
 Check 'H11 [F] 조회에 git stash list 를 쓴다' ($src -match ([regex]::Escape('git -C $repo stash list'))) ''
 Check 'H12 [H] 조회에 list-issues.js --hours-back 2 를 쓴다' ($src -match ([regex]::Escape('--hours-back 2'))) ''
 Check 'H13 게이트 실패는 fail-open 으로 세션을 띄운다' ($src -match 'fail-open') ''

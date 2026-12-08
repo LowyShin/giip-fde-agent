@@ -26,6 +26,7 @@
  *    `scripts/gissue/tests/test-pr-lookup.mjs` (양방향: 있는 PR 은 찾고, 없는 PR 은 못 찾는다).
  */
 import { spawnSync } from 'node:child_process';
+import { execGit } from './git-pr-shim.mjs';
 
 /** PR 상태 등급(정본). 0=가장 우선. */
 const STATE_RANK = { MERGED: 0, OPEN: 1, CLOSED: 2 };
@@ -80,16 +81,8 @@ function execGh(args, cwd) {
       return { ok: false, rows: [], err: (e && e.message ? e.message : String(e)).slice(0, 160) };
     }
   }
-  const r = spawnSync('gh', args, { cwd, encoding: 'utf8', windowsHide: true, env: ghEnv() });
-  if (r.status !== 0) return { ok: false, rows: [], err: (r.stderr || '').trim().slice(0, 160) };
-  try {
-    const rows = JSON.parse(r.stdout || '[]');
-    // gh 가 객체 1건(배열 아닌 JSON)만 주면 1행짜리 배열로 감싼다. null/스칼라는 행 배열이 아니다 →
-    // 호출부가 .map/.filter 를 못 하므로 빈 배열로 정규화한다(생성자 crash 방지).
-    if (Array.isArray(rows)) return { ok: true, rows };
-    if (rows && typeof rows === 'object') return { ok: true, rows: [rows] };
-    return { ok: true, rows: [] };
-  } catch { return { ok: false, rows: [], err: 'json parse' }; }
+  // gh 는 쓰지 않는다(토큰 무효, 2026-12-08) — plain git 번역기(lib/git-pr-shim.mjs, GH_TO_GIT.md).
+  return execGit(args, cwd);
 }
 
 function runGh(repoSpec, args) {

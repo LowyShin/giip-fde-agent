@@ -5,7 +5,7 @@
 # GitHub PR 중 mergeable=MERGEABLE(충돌 없음, 검사 통과)인 것을 즉시 squash 머지해, PR이 리뷰
 # 없이 쌓이는 것을 방지하는 안전망이다.
 #
-# 이 스크립트는 어떤 레포에서도 코드를 작성/수정하지 않는다 — `gh pr list`/`gh pr merge` 로 GitHub
+# 이 스크립트는 어떤 레포에서도 코드를 작성/수정하지 않는다 — (gh 제거 2026-12-08 이후) 열린 PR 조회가 불가능해 UNAVAILABLE 로 건너뛴다. 복구 시 원래 설계는 GitHub
 # API 를 통해서만 동작하며 로컬 체크아웃/브랜치 전환이 필요 없다(로컬 워킹트리를 건드리지 않는다).
 # 성역(코드 수정 금지) 지정 레포라도 "이미 열려 있는 PR을 머지"하는 것은 코드 수정/편집 행위가 아니므로
 # (PR 콘텐츠는 이미 사람 또는 이전 세션이 만들어 리뷰 가능한 상태로 올려둔 것) 대상에서 제외할 필요는
@@ -54,27 +54,18 @@ foreach ($repoPath in $RepoPaths) {
 
         Push-Location -LiteralPath $repoPath
         try {
-            # 열린 PR 인지·draft 인지는 git 에 없는 정보라 REST 1회로 조회한다(GraphQL 미사용, rule 62).
-            $prJson = $null
-            try {
-                $prJson = gh api 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '[.[] | {number, title, url: .html_url, draft, head: .head.ref, base: .base.ref, fork: (.head.repo.full_name != .base.repo.full_name)}]' 2>&1
-                $listExit = $LASTEXITCODE
-                $usageLog = Join-Path $Root '../../.agent/skills/github-api-usage-log/scripts/gh_usage_log.py'
-                try { python3 $usageLog add --csn 70418 --route gh --op "merge-sweep: open PR list ($repoPath)" 2>&1 | Out-Null } catch {}
-                if ($listExit -ne 0) {
-                    Write-Log "ERROR: 열린 PR 조회 실패 ($repoPath): $prJson"
-                    continue
-                }
-            } catch {
-                Write-Log "ERROR: 열린 PR 조회 예외 ($repoPath): $($_.Exception.Message)"
-                continue
-            }
+            # [gh 제거 2026-12-08] "열린 PR 인지 / draft 인지 / fork 인지" 는 git 에 없는 정보다(구: `gh api repos/{owner}/{repo}/pulls?state=open`).
+            #   브랜치 목록만으로 머지하면 PR 이 아닌 브랜치(작업 중·리뷰 전)를 base 에 밀어 넣게 되므로 **자동 머지를 하지 않는다**
+            #   (UNAVAILABLE(no gh) → fail-closed: 이 레포는 건너뛰고 사유를 로그에 남긴다). 아래 머지 로직(merge-tree / commit-tree / push)은
+            #   PR 목록 공급원이 복구되면 그대로 재사용하도록 보존한다. 매핑표: scripts/gissue/GH_TO_GIT.md
+            Write-Log "UNAVAILABLE(no gh): 열린 PR 목록/draft/fork 조회 불가 — 자동 머지 생략 ($repoPath)"
+            continue
 
             $prs = $null
             try {
                 $prs = $prJson | ConvertFrom-Json
             } catch {
-                Write-Log "ERROR: gh pr list 응답 파싱 실패 ($repoPath): $($_.Exception.Message)"
+                Write-Log "ERROR: PR 목록 파싱 실패 ($repoPath): $($_.Exception.Message)"
                 continue
             }
 

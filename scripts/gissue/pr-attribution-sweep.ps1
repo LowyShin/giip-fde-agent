@@ -98,33 +98,10 @@ function Write-AttrLog($msg) {
 # ── 대상 머지 PR 수집 ────────────────────────────────────────────────────
 # -PrNumber 가 주어지면 그 PR 만(과거 사고 재현/회귀 확인). 아니면 최근 $SinceHours 내 머지분 전부.
 function Get-TargetMergedPrs($repo, $slug) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    $fields = 'number,title,headRefName,body,state,mergedAt,mergeCommit,files,url'
+    # [gh 제거 2026-12-08] 머지된 PR 목록/본문/파일(`gh pr list|view --json`)은 git 으로 PR 메타데이터를 복원할 수 없다(본문·제목·번호 없음).
+    #   UNAVAILABLE(no gh) → 0건 반환(스윕은 아무 부작용 없이 끝난다). 매핑표: scripts/gissue/GH_TO_GIT.md
+    Write-AttrLog "UNAVAILABLE(no gh): 머지 PR 조회 불가 — 건너뜀 (repo=$repo slug=$slug)"
     $out = @()
-    Push-Location $repo
-    try {
-        if (@($TargetPrNumbers).Count -gt 0) {
-            foreach ($n in $TargetPrNumbers) {
-                $json = gh pr view $n @repoArgs --json $fields 2>$null
-                if ($LASTEXITCODE -ne 0 -or -not $json) { Write-AttrLog "PR #${n}: 조회 실패 — 건너뜀."; continue }
-                $out += ($json | ConvertFrom-Json)
-            }
-        } else {
-            $json = gh pr list @repoArgs --state merged --json $fields --limit $Limit 2>$null
-            if ($LASTEXITCODE -eq 0 -and $json) {
-                $cut = (Get-Date).ToUniversalTime().AddHours(-1 * $SinceHours)
-                # [PS 5.1 함정] ConvertFrom-Json 은 JSON 배열을 단일 객체로 파이프에 흘린다 — 먼저
-                # 변수에 대입한 뒤 @() 로 감싸야 요소별로 순회된다(pr-attribution-lib.ps1 의 동일 주석 참고).
-                $parsedList = $json | ConvertFrom-Json
-                foreach ($pr in @($parsedList)) {
-                    if (-not $pr.mergedAt) { continue }
-                    $m = [datetime]::MinValue
-                    if (-not [datetime]::TryParse("$($pr.mergedAt)", [ref]$m)) { continue }
-                    if ($m.ToUniversalTime() -ge $cut) { $out += $pr }
-                }
-            }
-        }
-    } catch { } finally { Pop-Location }
     return $out
 }
 
@@ -135,14 +112,9 @@ function Add-PrComment($repo, $slug, $prNumber, $body, $label) {
         foreach ($l in ($body -split "`r?`n")) { Write-Output "          | $l" }
         return
     }
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("gissue_attr_{0}_{1}.md" -f $prNumber, [guid]::NewGuid().ToString('N'))
-    try {
-        [System.IO.File]::WriteAllText($tmp, $body, (New-Object System.Text.UTF8Encoding $false))
-        Push-Location $repo
-        try { gh pr comment $prNumber @repoArgs --body-file $tmp 2>&1 | Out-Null } finally { Pop-Location }
-        Write-AttrLog "PR #$prNumber 귀속 코멘트 등록 완료 ($label)."
-    } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    # [gh 제거 2026-12-08] PR 코멘트 등록은 git 으로 불가 → UNAVAILABLE(no gh). 등록한 척하지 않는다.
+    Write-AttrLog "UNAVAILABLE(no gh): PR #$prNumber 귀속 코멘트 등록 불가 ($label) — 등록되지 않았음."
+    return
 }
 
 # ── giip 이슈 코멘트 등록(pr-gate-sweep.ps1 과 동일 경로 재사용) ─────────
@@ -185,13 +157,9 @@ function Add-GiipIssueNote($isn, $body, $label) {
 # ── 고아 PR close (원격 브랜치는 절대 삭제하지 않는다) ───────────────────
 function Close-OrphanPr($repo, $slug, $prNumber) {
     if ($DryRun) { Write-AttrLog "[DRYRUN] PR #$prNumber close 예정(실질 no-op — 원격 브랜치는 삭제하지 않음)."; return }
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    Push-Location $repo
-    try {
-        # --delete-branch 를 절대 붙이지 않는다: 공유 체크아웃이 그 브랜치에 올라가 있으면 고아가 된다.
-        gh pr close $prNumber @repoArgs 2>&1 | Out-Null
-        Write-AttrLog "PR #$prNumber close 완료(원격 브랜치 보존)."
-    } finally { Pop-Location }
+    # [gh 제거 2026-12-08] PR close 는 git 으로 불가 → UNAVAILABLE(no gh). close 되지 않았음(원격 브랜치는 어차피 삭제하지 않는다).
+    Write-AttrLog "UNAVAILABLE(no gh): PR #$prNumber close 불가 — close 되지 않았음."
+    return
 }
 
 # ── 본 처리 ─────────────────────────────────────────────────────────────

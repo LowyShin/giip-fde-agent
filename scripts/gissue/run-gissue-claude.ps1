@@ -799,12 +799,10 @@ if ($IsLinux -and ($env:PATH -split ':') -notcontains '/usr/local/bin') { $env:P
 if ($IsLinux -and -not $env:GIT_CONFIG_COUNT) {
     $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = '*'
 }
-# (3) 외부 실행파일 — 이 러너는 node(목록/큐 조회) / bash(get-issue.sh) / gh(PR 조회·수정) 에
-#     의존한다. PATH 에 없으면 그 단계만 조용히 실패하므로, 시작 시 한 번 명시적으로 알린다.
+# (3) 외부 실행파일 — 이 러너는 node(목록/큐 조회) / bash(get-issue.sh) / 에 의존한다(gh 는 2026-12-08 부터 쓰지 않는다 — scripts/gissue/GH_TO_GIT.md). PATH 에 없으면 그 단계만 조용히 실패하므로, 시작 시 한 번 명시적으로 알린다.
 foreach ($dep in @(
-    @{ Cmd = 'node'; Why = '이슈 목록·우선순위 큐 조회(list-issues.js), isn 상태 배치조회(lib/get-isn-status.js)' },
-    @{ Cmd = 'gh';   Why = 'PR 조회/충돌·CI 수정([0]/[E] 단계), 병합 여부 확정 폴백' }
-)) {
+    @{ Cmd = 'node'; Why = '이슈 목록·우선순위 큐 조회(list-issues.js), isn 상태 배치조회(lib/get-isn-status.js)' }
+    )) {
     if (-not (Get-Command $dep.Cmd -ErrorAction SilentlyContinue)) {
         $script:PreflightWarned = $true
         Write-GissuePreflightBlock @(
@@ -1114,16 +1112,15 @@ $BlockC = @'
     코드 수정이 {PROJECT} 하나가 아니라 그 안에 실제로 발견되는 여러 nested git 레포에 걸쳐 있으면,
     **수정이 발생한 레포 전부**에 대해 각각 "신규 브랜치 → 커밋 → PR" 사이클을 완료해야 한다.
     이 게이트의 통과 조건은 **"PR 존재" 단독이 아니라 "PR 존재 + CI green(또는 아래 4)의 명시적 예외 사유)"**다:
-      1) 존재 확인: `gh pr view`/`gh pr list` 로 **수정한 레포마다 PR 이 실제로 존재하는지 확인**한다.
+      1) 존재 확인: `git ls-remote --heads origin <브랜치>` 로 **수정한 레포마다 push 된 브랜치가 실제로 존재하는지 확인**한다(gh 사용 금지 — 토큰 무효; PR 생성 자체는 git 으로 불가하므로 push 후 `https://github.com/<owner>/<repo>/compare/<base>...<head>` 링크를 코멘트에 남기고 "PR 미생성(gh 불가)"을 명시 상태로 기록한다).
          코드는 고쳤지만 어느 레포든 PR 까지 못 갔으면(사유 불문) → **`REVIEW` 로 두지 말고 `READY` 로
          되돌린다.** 무엇이 어디까지 됐고 PR 이 왜 안 됐는지 note 코멘트로 남겨, 다음 :07 실행이
          이어받아 PR 까지 완수하게 한다.
       2) CI 확인(필수, PR 을 새로 만들거나 갱신 push 한 바로 그 자리에서 수행 — "PR 이 있으니 다음
-         단계로"라며 곧장 넘어가거나 "다음 :07([E])이 봐주겠지"로 미루지 않는다): `gh pr checks <번호>`
+         단계로"라며 곧장 넘어가거나 "다음 :07([E])이 봐주겠지"로 미루지 않는다): (gh 불가 — CI 체크 조회는 UNAVAILABLE(no gh): 조회 불가 사실을 note 에 남기고 "CI green" 이라고 주장하지 않는다.) 확인 시도 대신
          를 적당한 간격(예: 1~2분)으로 CI 가 끝날 때까지 이 세션 안에서 재조회한다. 타임아웃은 10~15분.
       3) FAILURE 가 있으면: 새 절차를 만들지 말고 **[E] 규칙의 3~5단계(원인 규명 → 최소 수정 → 로컬
-         재검증 게이트, exit 0 확인 후에만 push)를 그대로 적용**한다. push 후에는 `gh pr checks` 로
-         재확인한다. 여러 번 시도해도 CI 가 안 고쳐지거나 원인이 이번 세션 범위 밖이면 → **REVIEW 로
+         재검증 게이트, exit 0 확인 후에만 push)를 그대로 적용**한다. push 후 CI 재확인은 gh 불가(UNAVAILABLE(no gh)) — 그 사실을 note 에 남긴다. 여러 번 시도해도 CI 가 안 고쳐지거나 원인이 이번 세션 범위 밖이면 → **REVIEW 로
          올리지 말고** `READY` 로 되돌리거나, 사람 판단이 필요하면 그 사실을 note 에 명확히 남긴다.
       4) 타임아웃까지도 CI 가 pending 이면: 그 사실을 note 로 남기고 다음 :07([E] 규칙)이 이어받게
          한다 — 이 경우도 **`REVIEW` 로 올리지 않는다**(CI 결론이 안 났으므로 코드 완료가 아니다).
@@ -1258,17 +1255,17 @@ $BlockRepoMaint = @'
 [E] 열린 PR 의 CI/검증 실패 점검·수정 — 이 :07 실행마다 이슈 유무와 무관하게 항상 수행:
   이 CSN {CSN} 프로젝트({PROJECT}) 및 그 안에 실제로 발견되는 nested git 레포에서 "열려 있으면서
   CI/검증 체크가 실패(FAILURE/ERROR)한 PR" 을 찾아 고친다. 목적은 "validation 에러가 남은 채 방치된 PR" 제거.
-  1) 조회: 각 레포에서 `gh pr list --state open --json number,headRefName,url` 로 열린 PR 을 얻고,
-     PR 마다 `gh pr checks <번호>` 로 실패 체크 유무를 본다. 실패 체크가 없으면 그 PR 은 건너뛴다.
+  1) 조회: 각 레포에서 UNAVAILABLE(no gh): 열린 PR 목록/CI 체크 조회는 gh 없이 불가능하다. `git ls-remote --heads origin` 로 브랜치만 열거할 수 있으며 CI 실패 여부는 알 수 없다 —
+     그 사실을 note 로 남기고 추측으로 "실패 없음"이라 쓰지 않는다.
   2) 대상 제외: 최근 10분 이내 새로 push 되어 CI 가 아직 도는(pending/in_progress) PR 은 결과 대기.
      또, 다른 세션이 방금 만든 브랜치(60분 미만 활동)로 판단되면 중복 처리 방지를 위해 건너뛴다.
-  3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 `gh run view <runId> --log-failed` 등으로 실패 로그를
+  3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 로컬에서 검증을 재현(gh run view 는 gh 불가)해 실패 로그를
      읽어 근본 원인을 확정한다. 추측 금지 — 로컬에서 그 검증을 재현해 같은 실패를 본 뒤에만 고친다.
   4) 최소 수정: 실패 원인만 그 PR 브랜치 위에 수술적으로 수정한다. 이 프로젝트의 성역 지정 파일은 절대
      수정 금지 — 로케일 키 누락/파리티, 린트, 타입, 빌드 스크립트 등 프로젝트 코드/설정 내에서만 해결한다.
   5) 로컬 재검증 게이트(필수): 실패했던 검증을 로컬에서 실행해 exit 0(무결점)을 확인한 "뒤에만" push 한다.
      **Validation 에러가 남아 있으면 절대 push/PR 하지 않는다**(이 규칙 위반이 바로 재발 방지 대상).
-  6) push 후 확인: 잠시 뒤 `gh pr checks <번호>` 로 CI 가 green 으로 돌아오는지 확인한다(라이브 검증 = 완료 정의).
+  6) push 후 확인: CI green 확인은 gh 불가(UNAVAILABLE(no gh)) — 로컬 검증 exit 0 결과만 근거로 남기고 CI 결과를 확인했다고 쓰지 않는다.
   7) 보고: 연관 giip 이슈가 있으면 그 이슈에 원인·조치·PR 링크를 result 코멘트로 남긴다. 동일 목적의
      잘못된 base/중복 PR 이 있으면 사유 코멘트 후 close 하고 하나로 일원화한다.
   8) 못 고치는 경우: 억지로 고치지 말고 PR(및 연관 이슈)에 진단 코멘트만 남기고 넘어간다.
@@ -1310,7 +1307,7 @@ $BlockRepoMaint = @'
        아니다)에 그 파일이 있는지 `git show main:<path>` 또는 파일시스템으로 직접 확인한다. **이 사고의
        근본원인이 "엉뚱한 worktree 에서 찾아서 오탐"이었으므로, 어느 저장소/워크트리를 봤는지도 같이
        명시하고 반드시 해당 이슈가 실제로 참조하는 레포의 main 브랜치 기준으로 확인한다.**
-     - "PR 이 없다" 주장 → `gh pr list --head <branch>` 등으로 실제 재확인한다.
+     - "PR 이 없다" 주장 → `git ls-remote --heads origin <branch>` 와 `git merge-base --is-ancestor origin/<branch> origin/<base>` 로 실제 재확인한다(gh 불가).
      - "테스트 실패" 주장 → 가능하면 재실행하거나 최소 관련 로그/커밋 존재를 재확인한다.
   5. 재확인 결과에 따라 처리한다:
      - **주장이 맞으면**: 아무 것도 하지 않는다(불필요한 코멘트 생성 금지, 조용히 통과).
@@ -3842,15 +3839,9 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                 $ownerRepo = $null
                 if ("$origin" -match '[:/]([^/:]+)/([^/]+?)(\.git)?\s*$') { $ownerRepo = "$($Matches[1])/$($Matches[2])" }
                 if (-not $ownerRepo) { continue }
-                $json = ''
-                $ghExit = 0
-                $prevEap = $ErrorActionPreference
-                try {
-                    $ErrorActionPreference = 'Continue'
-                    $json = (& gh pr list --repo $ownerRepo --state open --json number,mergeable,statusCheckRollup --limit 200 2>$null | Out-String)
-                    $ghExit = $LASTEXITCODE
-                } finally { $ErrorActionPreference = $prevEap }
-                if ($ghExit -ne 0) { throw "gh pr list 실패($ownerRepo, exit=$ghExit)" }
+                # [gh 제거 2026-12-08] 열린 PR 의 mergeable/statusCheckRollup 은 git 에 없다 — 대체 불가.
+                #   조용히 빈 목록("PR 없음")으로 통과시키지 않고 fail-closed 로 던진다(기존 gh 실패 경로와 동일 규약).
+                throw "UNAVAILABLE(no gh): open PR mergeable/checks 조회 불가($ownerRepo) — scripts/gissue/GH_TO_GIT.md"
                 foreach ($p in @(ConvertTo-GissueJsonArray $json)) { if ($p) { $prs += $p } }
             }
             return ,$prs

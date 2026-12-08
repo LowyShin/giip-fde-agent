@@ -270,7 +270,7 @@ $RecheckMarker (재판정 큐 등록 시각: $now)
   (예: "READY -> DONE")/로드한 role 파일 경로를 실제 값으로 적는다(자리표시자 문구 복사 금지).
 - (a)~(d) 어느 분기든 **근거는 실행 결과로만** 인정한다
   (.agent/rules/42_completion_by_execution_evidence.md).
-  PR 머지 여부는 "gh pr view --json files" 로 실제 diff 까지 확인한다.
+  PR 머지 여부는 `git fetch origin` + `git diff --name-only origin/<base>...origin/<head>` 로 실제 diff 까지(gh 불가) 확인한다.
 - (a) 의 [NO-PR-REASON] 마커 규약은 .agent/rules/44_no_pr_reason_marker.md,
   (d) 의 NEEDS_DECISION 전이 규약은 .agent/rules/45_gate_cap_needs_decision.md 를 따른다.
 "@

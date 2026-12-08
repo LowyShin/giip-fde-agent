@@ -416,8 +416,8 @@ $history
 
 다음 작업자가 그대로 실행 가능한 체크리스트:
 - [ ] 이 isn 에 대응하는 브랜치 bot/task-giip-$isn(또는 동등한 브랜치)로 실제 커밋을 푸시했는가
-- [ ] 그 브랜치로 담당 nested 레포에 실제로 PR 을 열었는가(gh pr create)
-- [ ] gh pr list --head bot/task-giip-$isn --state all 로 PR 존재를 직접 재확인했는가
+- [ ] 그 브랜치로 담당 nested 레포에 실제로 PR 을 열었는가(gh 불가 — 브랜치를 push 하고 compare URL https://github.com/<owner>/<repo>/compare/<base>...<head> 를 남긴다; PR 미생성은 명시 상태)
+- [ ] git ls-remote --heads origin bot/task-giip-$isn 로 브랜치 존재를 직접 재확인했는가
 - [ ] 만약 이 이슈가 PR 이 필요 없는 설계 결정/조사/코멘트-답변형이면, 그 사유를 명시적으로
       코멘트에 남겼는가(그 경우 이 게이트가 다시 튕기지 않는다)
 

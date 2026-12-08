@@ -147,33 +147,11 @@ function Parse-FileScopeVerdicts($text, $targetPaths) {
 #   - merged 는 제외 : 이미 main 에 들어간 변경은 귀속 안내가 필요 없다(중복 코멘트만 늘어난다).
 # gh 의 `--state closed` 는 merged 까지 포함하므로 mergedAt 이 null 인 것만 남긴다.
 function Get-CandidatePrs($repo, $slug, $excludePrNumber, $limit = 100) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    $out = @()
-    Push-Location $repo
-    try {
-        foreach ($state in @('open', 'closed')) {
-            $json = gh pr list @repoArgs --state $state --json number,url,title,headRefName,state,mergedAt,files --limit $limit 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $json) { continue }
-            # [PS 5.1 함정] `@($json | ConvertFrom-Json)` 는 쓰지 말 것 — PowerShell 5.1 의
-            # ConvertFrom-Json 은 JSON 배열을 "요소 100개" 가 아니라 "배열 객체 1개" 로 파이프에 흘린다.
-            # 그래서 @() 로 감싸면 Count 가 항상 1 이 되어 목록이 통째로 사라진다(2026-09-14 실측:
-            # 후보 PR 100건이 0건으로 보였다). 먼저 변수에 대입해 배열로 만든 뒤 @() 로 감싼다.
-            $parsed = $json | ConvertFrom-Json
-            foreach ($pr in @($parsed)) {
-                if ($pr.mergedAt) { continue }                      # merged 제외
-                if ([int]$pr.number -eq [int]$excludePrNumber) { continue }
-                $out += [pscustomobject]@{
-                    number      = [int]$pr.number
-                    url         = $pr.url
-                    title       = $pr.title
-                    headRefName = $pr.headRefName
-                    state       = $pr.state
-                    paths       = @(@($pr.files) | ForEach-Object { $_.path })
-                }
-            }
-        }
-    } catch { } finally { Pop-Location }
-    return $out
+    # [gh 제거 2026-12-08] 다른 PR 의 변경 파일 목록(`gh pr list --json files`)은 git 으로 대체할 수 없다 — PR 번호·상태·
+    #   변경 파일을 한 번에 주는 git 명령이 없고, 열린/닫힌 PR 구분도 git 에 없다. UNAVAILABLE(no gh) → 후보 0건으로 반환(귀속 안내 없음, fail-safe:
+    #   코멘트/close 같은 부작용을 일으키지 않는 방향). 매핑표: scripts/gissue/GH_TO_GIT.md
+    Write-Host "[pr-attribution] UNAVAILABLE(no gh): 후보 PR 조회 불가 (repo=$repo slug=$slug)"
+    return @()
 }
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -361,15 +339,7 @@ $action
 
 # PR 에 이미 이 마커 + 이 상대 PR 번호를 담은 귀속 코멘트가 있는지(중복 방지).
 function Test-PrAlreadyAttributed($repo, $slug, $prNumber, $counterpartNumber) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    Push-Location $repo
-    try {
-        $json = gh pr view $prNumber @repoArgs --json comments 2>$null
-        if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
-        foreach ($c in @(($json | ConvertFrom-Json).comments)) {
-            $body = "$($c.body)"
-            if ($body.Contains($script:AttributionMarker) -and $body -match "#$counterpartNumber(?!\d)") { return $true }
-        }
-    } catch { } finally { Pop-Location }
-    return $false
+    # [gh 제거 2026-12-08] PR 코멘트 조회는 git 으로 불가 → UNAVAILABLE(no gh). 중복 코멘트를 막기 위해 "이미 귀속됨"(=$true, 건너뜀)으로 fail-closed.
+    Write-Host "[pr-attribution] UNAVAILABLE(no gh): PR #$prNumber 코멘트 조회 불가 — 이미 귀속된 것으로 간주(건너뜀)"
+    return $true
 }

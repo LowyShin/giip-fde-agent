@@ -303,24 +303,25 @@ function Get-IssueClassification($allText, $latestCommentText) {
 
 # REVIEW+PR있음(미머지)일 때 그 PR 이 얼마나 방치됐는지(시간) — 없으면 -1.
 function Get-PrUpdatedAtHours($isn, $repos) {
-    $isnRe = "(?<!\d)$isn(?!\d)"
+    # [gh 제거 2026-12-08] PR updatedAt 은 git 에 없다 → 근사값: 이 isn 을 담은 미머지 원격 브랜치(*giip-<isn>*)의 tip 커밋 시각.
+    #   (PR 에 코멘트만 달려도 갱신되던 gh updatedAt 보다 보수적/늦게 "방치" 판정된다. 매핑표: scripts/gissue/GH_TO_GIT.md)
+    $isnRe = "(?<!d)$isn(?!d)"
     foreach ($repo in $repos) {
-        Push-Location $repo
+        if (-not (Test-Path -LiteralPath $repo)) { continue }
         try {
-            $broad = gh pr list --state open --search "giip-$isn" --json headRefName,title,updatedAt 2>$null
-            if ($LASTEXITCODE -eq 0 -and $broad) {
-                $arr = $broad | ConvertFrom-Json
-                foreach ($pr in @($arr)) {
-                    if (($pr.headRefName -and $pr.headRefName -match $isnRe) -or ($pr.title -and $pr.title -match $isnRe)) {
-                        $u = Parse-Utc $pr.updatedAt
-                        Pop-Location
-                        if (-not $u) { return -1 }
-                        return [int]((Get-Date).ToUniversalTime() - $u).TotalHours
-                    }
-                }
+            git -C $repo fetch -q origin 2>$null | Out-Null
+            $heads = @(git -C $repo ls-remote --heads origin "*giip-$isn*" 2>$null | Where-Object { $_ } | ForEach-Object { ($_ -split "`t")[1] -replace '^refs/heads/', '' })
+            foreach ($name in $heads) {
+                if ($name -notmatch $isnRe) { continue }
+                git -C $repo merge-base --is-ancestor "origin/$name" origin/HEAD 2>$null
+                if ($LASTEXITCODE -eq 0) { continue }   # 이미 머지됨 — 미머지 PR 아님
+                $iso = "$(git -C $repo log -1 --format=%cI "origin/$name" 2>$null)".Trim()
+                if (-not $iso) { continue }
+                $u = Parse-Utc $iso
+                if (-not $u) { return -1 }
+                return [int]((Get-Date).ToUniversalTime() - $u).TotalHours
             }
         } catch { }
-        Pop-Location
     }
     return -1
 }
@@ -766,12 +767,12 @@ function Invoke-AuditIssue($iss, $repos) {
         }
         elseif ($hasAny) {
             if ($status -eq 'DONE') {
-                $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nDONE 이지만 대응 PR이 머지되지 않았습니다(완료 위조 방지, giip #1123). READY 로 되돌려 재처리 대상으로 전환합니다.`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 이 isn 에 대응하는 PR이 실제로 머지됐는가(gh pr view <PR번호> --json state)`n- [ ] 머지되지 않았다면 왜 DONE 으로 전이됐는지(오판정 여부) 확인했는가`n- [ ] PR을 마저 머지하거나, PR이 불필요한 이슈라면 그 사유를 코멘트로 남겼는가"
+                $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nDONE 이지만 대응 PR이 머지되지 않았습니다(완료 위조 방지, giip #1123). READY 로 되돌려 재처리 대상으로 전환합니다.`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 이 isn 에 대응하는 PR이 실제로 머지됐는가(git merge-base --is-ancestor origin/<head> origin/<base>; gh 불가)`n- [ ] 머지되지 않았다면 왜 DONE 으로 전이됐는지(오판정 여부) 확인했는가`n- [ ] PR을 마저 머지하거나, PR이 불필요한 이슈라면 그 사유를 코멘트로 남겼는가"
                 $decisionMarker = 'REVERT'; $decisionNewStatus = 'READY'
             } else {
                 $prAgeH = Get-PrUpdatedAtHours $isn $repos
                 if ($prAgeH -ge $StalePrHours) {
-                    $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nREVIEW 이지만 대응 PR이 미머지 상태로 약 ${prAgeH}시간 방치되어 있습니다(기준 ${StalePrHours}h). READY 로 되돌려 재처리 대상으로 전환합니다. (pr-gate-sweep.ps1 은 'PR 자체가 없는' 케이스만 다루므로 이 방치 케이스는 이 스크립트 소관, giip #1123)`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 열려있는 PR의 CI가 green인지 확인했는가(gh pr checks <PR번호>)`n- [ ] CI가 실패 중이라면 원인을 고쳐 다시 push했는가`n- [ ] 머지 가능한 상태인데 방치됐다면 지금 머지했는가"
+                    $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nREVIEW 이지만 대응 PR이 미머지 상태로 약 ${prAgeH}시간 방치되어 있습니다(기준 ${StalePrHours}h). READY 로 되돌려 재처리 대상으로 전환합니다. (pr-gate-sweep.ps1 은 'PR 자체가 없는' 케이스만 다루므로 이 방치 케이스는 이 스크립트 소관, giip #1123)`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 열려있는 PR의 CI가 green인지 확인했는가(gh 불가 — CI 조회는 UNAVAILABLE 이므로 확인 불가 사실을 명시)`n- [ ] CI가 실패 중이라면 원인을 고쳐 다시 push했는가`n- [ ] 머지 가능한 상태인데 방치됐다면 지금 머지했는가"
                     $decisionMarker = 'REVERT'; $decisionNewStatus = 'READY'
                 } else {
                     Write-AuditLog "isn=${isn}: REVIEW + PR 있음(미머지, 약 ${prAgeH}h < ${StalePrHours}h 기준) — 아직 방치로 보지 않음, 조치 없음."
