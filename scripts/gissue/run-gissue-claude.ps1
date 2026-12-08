@@ -1120,7 +1120,9 @@ $BlockC = @'
     코드 수정이 {PROJECT} 하나가 아니라 그 안에 실제로 발견되는 여러 nested git 레포에 걸쳐 있으면,
     **수정이 발생한 레포 전부**에 대해 각각 "신규 브랜치 → 커밋 → PR" 사이클을 완료해야 한다.
     이 게이트의 통과 조건은 **"PR 존재" 단독이 아니라 "PR 존재 + CI green(또는 아래 4)의 명시적 예외 사유)"**다:
-      1) 존재 확인: `gh pr view`/`gh pr list` 로 **수정한 레포마다 PR 이 실제로 존재하는지 확인**한다.
+      1) 존재 확인: **수정한 레포마다 PR 이 실제로 존재하는지 확인**한다 — 브랜치 push 여부는
+         `git ls-remote origin <브랜치>`로, PR 개설 여부는 `gh pr list --head <브랜치>`로 확인한다
+         (PR 개설 여부는 GitHub 상태라 git으로 알 수 없다).
          코드는 고쳤지만 어느 레포든 PR 까지 못 갔으면(사유 불문) → **`REVIEW` 로 두지 말고 `READY` 로
          되돌린다.** 무엇이 어디까지 됐고 PR 이 왜 안 됐는지 note 코멘트로 남겨, 다음 :07 실행이
          이어받아 PR 까지 완수하게 한다.
@@ -1264,8 +1266,10 @@ $BlockRepoMaint = @'
 [E] 열린 PR 의 CI/검증 실패 점검·수정 — 이 :07 실행마다 이슈 유무와 무관하게 항상 수행:
   이 CSN {CSN} 프로젝트({PROJECT}) 및 그 안에 실제로 발견되는 nested git 레포에서 "열려 있으면서
   CI/검증 체크가 실패(FAILURE/ERROR)한 PR" 을 찾아 고친다. 목적은 "validation 에러가 남은 채 방치된 PR" 제거.
-  1) 조회: 각 레포에서 `gh pr list --state open --json number,headRefName,url` 로 열린 PR 을 얻고,
-     PR 마다 `gh pr checks <번호>` 로 실패 체크 유무를 본다. 실패 체크가 없으면 그 PR 은 건너뛴다.
+  1) 조회: 각 레포에서 `git fetch origin` 뒤 base 에 머지되지 않은 원격 브랜치를 열린 PR 후보로 수집하고
+     (머지 여부는 `git merge-base --is-ancestor`·`git cherry` 로 판정 — 규칙 62), 후보마다 PR 번호를
+     `gh pr list --head <브랜치>` 로 얻은 뒤 `gh pr checks <번호>` 로 실패 체크 유무를 본다
+     (체크 상태는 git 에 없는 정보라 gh 로 확인한다). 실패 체크가 없으면 그 PR 은 건너뛴다.
   2) 대상 제외: 최근 10분 이내 새로 push 되어 CI 가 아직 도는(pending/in_progress) PR 은 결과 대기.
      또, 다른 세션이 방금 만든 브랜치(60분 미만 활동)로 판단되면 중복 처리 방지를 위해 건너뛴다.
   3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 `gh run view <runId> --log-failed` 등으로 실패 로그를
@@ -1316,7 +1320,8 @@ $BlockRepoMaint = @'
        아니다)에 그 파일이 있는지 `git show main:<path>` 또는 파일시스템으로 직접 확인한다. **이 사고의
        근본원인이 "엉뚱한 worktree 에서 찾아서 오탐"이었으므로, 어느 저장소/워크트리를 봤는지도 같이
        명시하고 반드시 해당 이슈가 실제로 참조하는 레포의 main 브랜치 기준으로 확인한다.**
-     - "PR 이 없다" 주장 → `gh pr list --head <branch>` 등으로 실제 재확인한다.
+     - "PR 이 없다" 주장 → `git ls-remote origin <branch>` 와 머지 여부(git merge-base --is-ancestor·
+       git cherry)로 실제 재확인한다 (PR 개설 여부 자체가 쟁점이면 그때만 gh pr list --head <branch>).
      - "테스트 실패" 주장 → 가능하면 재실행하거나 최소 관련 로그/커밋 존재를 재확인한다.
   5. 재확인 결과에 따라 처리한다:
      - **주장이 맞으면**: 아무 것도 하지 않는다(불필요한 코멘트 생성 금지, 조용히 통과).
