@@ -9,7 +9,7 @@
 #   이 디스크 캐시는 **성공한 조회 결과만** 프로세스 너머로 공유한다 — 실패는 절대
 #   캐시하지 않으므로 fail-closed 동작은 그대로다.
 #   **빈 집합은 절대 쓰지 않는다** — gh 조회가 빈 stdout/빈 배열로 끝나면 그건 조회
-#   실패이지 "머지 PR 0건"이 아니다. 빈 집합을 쓰면 다음 조회부터 TTL(50분) 동안
+#   실패이지 "머지 PR 0건"이 아니다. 빈 집합을 쓰면 다음 조회부터 TTL(70분) 동안
 #   전부 '미머지'로 처리되는 오염이 된다(2026-11-26 실측: 0개 캐시 파일이 쓰이고
 #   `[GH-CACHE] HIT ... (0 branches)` 가 그 뒤를 이었다). 이미 디스크에 있는
 #   빈 집합 파일도 Read 가 $null 로 거른다.
@@ -25,7 +25,9 @@
 # 파일: 레포당 1개 `<owner>__<repo>.merged.json`
 #   { "ownerRepo": "owner/repo", "fetchedAt": "<ISO 8601 UTC>", "branches": [...] }
 # 위치: $env:GISSUE_GH_CACHE_DIR 가 있으면 그곳, 없으면 <gissue 폴더>/logs/gh-cache
-# TTL: 기본 50분. $env:GISSUE_GH_CACHE_TTL_MIN (양의 정수, 분)으로 재정의 가능.
+# TTL: 기본 70분 — 실행 간격(60분)보다 길게 잡아야 회차 간 히트가 산다. 50분 시절에는
+#   매 회차 거의 만료 상태로 시작해 가장 비싼 조회(limit 1000)를 매번 다시 냈다 (giip 7862 조사).
+#   $env:GISSUE_GH_CACHE_TTL_MIN (양의 정수, 분)으로 재정의 가능.
 # 무효화: PR 머지 직후 merge-standing-prs.ps1 이 Clear-GissueMergedBranchDiskCache 로 비운다.
 #
 # 이 파일은 함수 정의만 한다 — dot-source 시점에 부작용이 없어야 한다.
@@ -50,7 +52,7 @@ function Get-GissueGhCachePath {
 }
 
 function Get-GissueGhCacheTtlMinutes {
-    $ttl = 50
+    $ttl = 70
     if ($env:GISSUE_GH_CACHE_TTL_MIN) {
         $parsed = 0
         if ([int]::TryParse($env:GISSUE_GH_CACHE_TTL_MIN, [ref]$parsed) -and $parsed -gt 0) { $ttl = $parsed }
