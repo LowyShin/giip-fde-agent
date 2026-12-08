@@ -36,6 +36,14 @@ if (-not (Get-Command Read-GissueMergedBranchDiskCache -ErrorAction SilentlyCont
     } catch {}
 }
 
+# GitHub API 사용 이력 기록(lib/gh-usage-log.ps1) — 러너 자신이 부르는 gh 호출을 표준 로그에 남긴다 (giip 7862).
+if (-not (Get-Command Write-GissueGhUsageLog -ErrorAction SilentlyContinue)) {
+    try {
+        $ghUsageLogLibPath = Join-Path $script:GissueWorktreeSafetyDir 'lib\gh-usage-log.ps1'
+        if (Test-Path -LiteralPath $ghUsageLogLibPath) { . $ghUsageLogLibPath }
+    } catch {}
+}
+
 # 외부 호출 타임아웃(lib/bounded-process.ps1) — gh/git 호출 1회에 유한한 한도를 건다.
 # 이미 로드돼 있으면 건너뛴다. 파일이 없어도 이 모듈 전체를 죽이지 않게 감싼다 —
 # 헬퍼 미가동 시 아래 Invoke-GissueExternalCall 이 기존 직접 호출로 떨어진다.
