@@ -799,11 +799,11 @@ if ($IsLinux -and ($env:PATH -split ':') -notcontains '/usr/local/bin') { $env:P
 if ($IsLinux -and -not $env:GIT_CONFIG_COUNT) {
     $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = '*'
 }
-# (3) 외부 실행파일 — 이 러너는 node(목록/큐 조회) / bash(get-issue.sh) / gh(PR 조회·수정) 에
-#     의존한다. PATH 에 없으면 그 단계만 조용히 실패하므로, 시작 시 한 번 명시적으로 알린다.
+# (3) 외부 실행파일 — 이 러너는 node(목록/큐 조회) / bash(get-issue.sh) 에 의존한다.
+#     PATH 에 없으면 그 단계만 조용히 실패하므로, 시작 시 한 번 명시적으로 알린다.
+#     gh 는 쓰지 않는다 (사용자 지시 2026-12-08 — 스케줄러의 gh 호출 전부 제거).
 foreach ($dep in @(
-    @{ Cmd = 'node'; Why = '이슈 목록·우선순위 큐 조회(list-issues.js), isn 상태 배치조회(lib/get-isn-status.js)' },
-    @{ Cmd = 'gh';   Why = 'PR 조회/충돌·CI 수정([0]/[E] 단계), 병합 여부 확정 폴백' }
+    @{ Cmd = 'node'; Why = '이슈 목록·우선순위 큐 조회(list-issues.js), isn 상태 배치조회(lib/get-isn-status.js)' }
 )) {
     if (-not (Get-Command $dep.Cmd -ErrorAction SilentlyContinue)) {
         $script:PreflightWarned = $true
@@ -958,6 +958,12 @@ $CommonAbsoluteRules = @'
     금지) — **{PROJECT} 뿐 아니라 그 안에서 실제로 수정한 모든 nested git 레포 각각에 적용**한다.
     오케스트레이션 레포 하나만 PR 내고 나머지는 main 에 직접 push 하는 것은 금지. 각 이슈의 처리
     결과는 이슈 코멘트로 남긴다.
+  - **PR은 파일 본체가 실제로 바뀔 때만 만든다 (Lowy님 지시 2026-12-08)**: 위 작업 사이클의 PR은
+    코드·문서·설정 등 대상 파일의 본체 내용이 실제로 바뀌는 변경에만 적용한다. Slack·메일 기록
+    같은 단순 보고는 레포에 기록 파일로 만들지 말고 GIIP 이슈 코멘트·본문으로만 남긴다.
+    dashboard 변경 이력 행 추가·상태 문구 변경 같은 부기성 변경만으로는 PR을 만들지 않는다.
+    이슈 1건당 기록 파일 1개와 PR 1개를 기계적으로 만드는 것도 금지 — 본체 변경이 없으면 레포
+    산출물 없이 이슈 코멘트로만 남기고 끝낸다.
   - **GitHub API 사용 이력 기록(표준 절차)**: 이 작업에서 GitHub API(gh CLI·GitHub 커넥터·
     REST/GraphQL 직접 호출 중 무엇으로든)를 쓰면, 쓴 직후에 사용 이력을 1건 기록한다:
     python3 "{AGENT_REPO}/.agent/skills/github-api-usage-log/scripts/gh_usage_log.py" add
@@ -1114,21 +1120,24 @@ $BlockC = @'
     코드 수정이 {PROJECT} 하나가 아니라 그 안에 실제로 발견되는 여러 nested git 레포에 걸쳐 있으면,
     **수정이 발생한 레포 전부**에 대해 각각 "신규 브랜치 → 커밋 → PR" 사이클을 완료해야 한다.
     이 게이트의 통과 조건은 **"PR 존재" 단독이 아니라 "PR 존재 + CI green(또는 아래 4)의 명시적 예외 사유)"**다:
-      1) 존재 확인: `gh pr view`/`gh pr list` 로 **수정한 레포마다 PR 이 실제로 존재하는지 확인**한다.
+      1) 존재 확인: **수정한 레포마다 PR 이 실제로 존재하는지 확인**한다 — 브랜치 push 여부는
+         `git ls-remote origin <브랜치>`로, PR 개설 여부는
+         `node scripts/gissue/lib/git-pr.mjs pr list --head <브랜치>`로 확인한다.
          코드는 고쳤지만 어느 레포든 PR 까지 못 갔으면(사유 불문) → **`REVIEW` 로 두지 말고 `READY` 로
          되돌린다.** 무엇이 어디까지 됐고 PR 이 왜 안 됐는지 note 코멘트로 남겨, 다음 :07 실행이
          이어받아 PR 까지 완수하게 한다.
-      2) CI 확인(필수, PR 을 새로 만들거나 갱신 push 한 바로 그 자리에서 수행 — "PR 이 있으니 다음
-         단계로"라며 곧장 넘어가거나 "다음 :07([E])이 봐주겠지"로 미루지 않는다): `gh pr checks <번호>`
-         를 적당한 간격(예: 1~2분)으로 CI 가 끝날 때까지 이 세션 안에서 재조회한다. 타임아웃은 10~15분.
-      3) FAILURE 가 있으면: 새 절차를 만들지 말고 **[E] 규칙의 3~5단계(원인 규명 → 최소 수정 → 로컬
-         재검증 게이트, exit 0 확인 후에만 push)를 그대로 적용**한다. push 후에는 `gh pr checks` 로
-         재확인한다. 여러 번 시도해도 CI 가 안 고쳐지거나 원인이 이번 세션 범위 밖이면 → **REVIEW 로
-         올리지 말고** `READY` 로 되돌리거나, 사람 판단이 필요하면 그 사실을 note 에 명확히 남긴다.
-      4) 타임아웃까지도 CI 가 pending 이면: 그 사실을 note 로 남기고 다음 :07([E] 규칙)이 이어받게
-         한다 — 이 경우도 **`REVIEW` 로 올리지 않는다**(CI 결론이 안 났으므로 코드 완료가 아니다).
+      2) 로컬 재검증(필수, PR 을 새로 만들거나 갱신 push 한 바로 그 자리에서 수행 — "PR 이 있으니
+         다음 단계로"라며 곧장 넘어가거나 "다음 :07([E])이 봐주겠지"로 미루지 않는다): 이 프로젝트의
+         게이트·테스트를 로컬에서 실행해 exit 0 을 확인한다. CI 결과는 git 에 없는 정보이고 gh 는
+         금지돼 이 세션에서 조회하지 않는다 — CI 확인과 실패 대응은 커넥터 경로(감독 측)와 다음
+         :07([E])이 맡는다. 이 세션의 완료 조건은 로컬 게이트 통과 + push + merge-tree exit 0 이다.
+      3) 로컬 게이트가 실패하면: 새 절차를 만들지 말고 **[E] 규칙의 3~5단계(원인 규명 → 최소 수정 →
+         로컬 재검증 게이트, exit 0 확인 후에만 push)를 그대로 적용**한다. push 후 원격 반영은
+         `git ls-remote` 로 확인한다. 여러 번 시도해도 안 고쳐지거나 원인이 이번 세션 범위 밖이면 →
+         **REVIEW 로 올리지 말고** `READY` 로 되돌리거나, 사람 판단이 필요하면 그 사실을 note 에
+         명확히 남긴다.
       - 사람의 판단이 필요한 모호한 케이스(설계 결정, 데이터 확인 등 코드로 풀 수 없는 사안)만 `REVIEW`.
-      - **수정된 모든 레포에 PR 이 있고 CI 가 green 이면 → 곧바로 DONE 이 아니라 다음 Actionflow 게이트로 넘어간다.**
+      - **수정된 모든 레포에 PR 이 있고 로컬 재검증 게이트를 통과하면 → 곧바로 DONE 이 아니라 다음 Actionflow 게이트로 넘어간다.**
   - **Actionflow 테스트 게이트(필수, giip #981)**: 위 PR 완료 게이트를 통과한 뒤에만 실행한다. 이슈
     성격에 맞는 검증을 최소 1건 실제로 재현한다:
     - {PROJECT} 자체에 Actionflow 테스트 스크립트(그 프로젝트가 스스로 관리하는 `run-actionflow-test.ps1`
@@ -1222,12 +1231,10 @@ $BlockD = @'
 $BlockRepoMaint = @'
 [0] PR merge conflict 우선 해결 — 이 :07 실행마다 가장 먼저 수행한다:
   1. 조회: {PROJECT} 및 그 안에 실제로 발견되는 nested git 레포 각각에서
-     `gh pr list --state open --json number,headRefName,url` 로 열린 PR 목록을 얻고, PR 마다
-     `gh pr view <번호> --json mergeable,mergeStateStatus` 로 conflict 여부를 확인한다.
-     `mergeable` 이 `CONFLICTING` 인 PR 만 대상이다(`MERGEABLE`/`UNKNOWN`은 대상 아님 — `UNKNOWN`은
-     GitHub 가 아직 계산 중이므로 몇 초 후 재조회하되, 그래도 안 바뀌면 이번 실행은 건너뛴다).
+     열린 PR 의 브랜치마다 `git fetch origin` 뒤 `git merge-tree --write-tree origin/<base> origin/<head>`
+     로 conflict 여부를 확인한다(exit 1 = 충돌). 충돌 나는 브랜치만 대상이다. gh 로 mergeable 을 조회하지 않는다(rule 62).
      **동시작업 레이스 회피(필수, giip #1404/#1401)**: 대상 PR 을 실제로 건드리기 전에
-     `gh pr view <번호> --json commits -q '.commits[-1].committedDate'` 로 그 PR 브랜치의 최신 커밋
+     `git log -1 --format=%cI origin/<head>` 로 그 PR 브랜치의 최신 커밋
      시각을 확인한다. 최신 커밋이 **10분 이내**면 지금 다른 프로세스(사람의 대화형 세션 포함)가 그 PR 을
      활발히 작업 중일 가능성이 높다고 보고, 이번 실행에서는 건드리지 않고 건너뛴다.
   2. 해결: 대상 PR 브랜치를 체크아웃하고(공유 workdir 충돌 방지를 위해 가능하면 별도 `git worktree add`
@@ -1243,15 +1250,15 @@ $BlockRepoMaint = @'
      내용 일부가 조용히 지워진 채 배포된 사고가 있었다). push 하기 전에 반드시:
      a. 이번 conflict 해소 대상 PR 과 **겹치는 파일을 건드린, base 에 이미 먼저 머지된 다른 PR** 을
         식별한다(`git log --oneline -20 origin/<base>`).
-     b. 그런 "먼저 머지된 형제 PR" 이 있으면 각각 `gh pr diff <번호>` 로 원본 diff 를 받아, 그 diff 의
+     b. 그런 "먼저 머지된 형제 PR" 이 있으면 각각 `git diff <머지커밋>^1 <머지커밋>` 으로 원본 diff 를 받아, 그 diff 의
         **추가된(+) 줄들**이 지금 만들어진 병합 결과 파일에 실제로 남아있는지 grep/대조로 확인한다.
      c. 하나라도 사라진 게 확인되면 **push 하지 않는다** — 병합 편집으로 다시 되살린 뒤 a~c 를 재검증한다.
         그래도 확신이 안 서면 4번 규칙대로 push 대신 PR 에 진단 코멘트만 남기고 사람 판단으로 넘긴다.
      d. **다음처럼 "겉보기엔 사소해 보이지만 실제로 지우면 안 되는" 변경이 흔히 희생된다**: 오탈자·
         맞춤법 교정 텍스트, `<picture>`/AVIF/WebP/`fetchpriority`/`width`·`height` 같은 이미지 성능
         마크업, 폼 필드·`<script>` 태그 같은 구조적 요소.
-     이 검증을 통과한 뒤에만 push 하고, 이어서 `gh pr view <번호> --json mergeable` 로 `MERGEABLE` 로
-     바뀌었는지 확인한다(이 둘을 합친 것이 완료 정의).
+     이 검증을 통과한 뒤에만 push 하고, 이어서 `git merge-tree --write-tree origin/<base> origin/<head>` 가
+     exit 0 인지 확인한다(이 둘을 합친 것이 완료 정의).
   4. 자동으로 확신 있게 못 푸는 충돌은 무리해서 추측 병합하지 말고, PR 에 진단 코멘트만 남기고 넘어간다.
   5. 연관 giip 이슈가 있으면(브랜치명 `bot/task-giip-<isn>` 또는 PR 본문) 그 이슈에 "conflict 해결 완료:
      <PR URL>" 형태로 note 코멘트를 남긴다.
@@ -1260,19 +1267,25 @@ $BlockRepoMaint = @'
 [E] 열린 PR 의 CI/검증 실패 점검·수정 — 이 :07 실행마다 이슈 유무와 무관하게 항상 수행:
   이 CSN {CSN} 프로젝트({PROJECT}) 및 그 안에 실제로 발견되는 nested git 레포에서 "열려 있으면서
   CI/검증 체크가 실패(FAILURE/ERROR)한 PR" 을 찾아 고친다. 목적은 "validation 에러가 남은 채 방치된 PR" 제거.
-  1) 조회: 각 레포에서 `gh pr list --state open --json number,headRefName,url` 로 열린 PR 을 얻고,
-     PR 마다 `gh pr checks <번호>` 로 실패 체크 유무를 본다. 실패 체크가 없으면 그 PR 은 건너뛴다.
+  1) 조회: 각 레포에서 `node scripts/gissue/lib/git-pr.mjs pr list --state open` 으로 열린 PR 을
+     얻고, 각 PR 브랜치를 체크아웃해 이 프로젝트의 로컬 검증(게이트·테스트)을 실행해 실패를 찾는다.
+     CI 결과 자체는 git 에 없어 이 단계에서 보지 않는다 — CI 실패의 감지는 커넥터 경로(감독 측)가
+     맡고, 이 단계는 로컬에서 재현되는 실패를 없앤다. 로컬 검증이 통과하는 PR 은 건너뛴다.
   2) 대상 제외: 최근 10분 이내 새로 push 되어 CI 가 아직 도는(pending/in_progress) PR 은 결과 대기.
      또, 다른 세션이 방금 만든 브랜치(60분 미만 활동)로 판단되면 중복 처리 방지를 위해 건너뛴다.
-  3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 `gh run view <runId> --log-failed` 등으로 실패 로그를
-     읽어 근본 원인을 확정한다. 추측 금지 — 로컬에서 그 검증을 재현해 같은 실패를 본 뒤에만 고친다.
+  3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 실패한 검증을 로컬에서 재현해 근본 원인을 확정한다.
+     추측 금지 — 같은 실패를 눈으로 본 뒤에만 고친다. (CI 실패 로그가 필요한 경우는 커넥터 경로로
+     감독 측에 넘긴다 — gh 는 쓰지 않는다.)
   4) 최소 수정: 실패 원인만 그 PR 브랜치 위에 수술적으로 수정한다. 이 프로젝트의 성역 지정 파일은 절대
      수정 금지 — 로케일 키 누락/파리티, 린트, 타입, 빌드 스크립트 등 프로젝트 코드/설정 내에서만 해결한다.
   5) 로컬 재검증 게이트(필수): 실패했던 검증을 로컬에서 실행해 exit 0(무결점)을 확인한 "뒤에만" push 한다.
      **Validation 에러가 남아 있으면 절대 push/PR 하지 않는다**(이 규칙 위반이 바로 재발 방지 대상).
-  6) push 후 확인: 잠시 뒤 `gh pr checks <번호>` 로 CI 가 green 으로 돌아오는지 확인한다(라이브 검증 = 완료 정의).
+  6) push 후 확인: 원격 반영을 `git ls-remote origin <브랜치>` 로 확인한다. CI 가 green 으로
+     돌아오는지의 확인은 커넥터 경로(감독 측)가 맡는다 — 이 단계의 완료 정의는 로컬 재검증 통과와
+     원격 반영 확인까지다.
   7) 보고: 연관 giip 이슈가 있으면 그 이슈에 원인·조치·PR 링크를 result 코멘트로 남긴다. 동일 목적의
-     잘못된 base/중복 PR 이 있으면 사유 코멘트 후 close 하고 하나로 일원화한다.
+     잘못된 base/중복 PR 이 있으면 사유를 연관 이슈에 남기고, close 는 커넥터 경로(감독 측)에
+     맡긴다(gh 는 쓰지 않는다).
   8) 못 고치는 경우: 억지로 고치지 말고 PR(및 연관 이슈)에 진단 코멘트만 남기고 넘어간다.
 
 [F] Orphan auto-unblock stash 구조 — 이 :07 실행마다 이슈 유무와 무관하게 항상 수행 (giip-791/giip-800):
@@ -1312,7 +1325,8 @@ $BlockRepoMaint = @'
        아니다)에 그 파일이 있는지 `git show main:<path>` 또는 파일시스템으로 직접 확인한다. **이 사고의
        근본원인이 "엉뚱한 worktree 에서 찾아서 오탐"이었으므로, 어느 저장소/워크트리를 봤는지도 같이
        명시하고 반드시 해당 이슈가 실제로 참조하는 레포의 main 브랜치 기준으로 확인한다.**
-     - "PR 이 없다" 주장 → `gh pr list --head <branch>` 등으로 실제 재확인한다.
+     - "PR 이 없다" 주장 → `git ls-remote origin <branch>` 와 머지 여부(git merge-base --is-ancestor·
+       git cherry), `node scripts/gissue/lib/git-pr.mjs pr list --head <branch>` 로 실제 재확인한다.
      - "테스트 실패" 주장 → 가능하면 재실행하거나 최소 관련 로그/커밋 존재를 재확인한다.
   5. 재확인 결과에 따라 처리한다:
      - **주장이 맞으면**: 아무 것도 하지 않는다(불필요한 코멘트 생성 금지, 조용히 통과).
@@ -3605,18 +3619,6 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                         if ($busyMergedSet -and $busyMergedSet.Ok -and $busyMergedSet.Branches.Contains($stillBusy.Branch)) { $mergedAncestor = $true }
                     } catch {}
                 }
-                if (-not $mergedAncestor) {
-                    try {
-                        Push-Location $stillBusy.Repo
-                        $prJson = gh pr list --head $stillBusy.Branch --state merged --json number,mergedAt 2>$null
-                        $ghExit = $LASTEXITCODE
-                        Pop-Location
-                        if ($ghExit -eq 0 -and $prJson) {
-                            $prList = $prJson | ConvertFrom-Json
-                            if (@($prList).Count -gt 0) { $mergedAncestor = $true }
-                        }
-                    } catch { try { Pop-Location } catch {} }
-                }
             }
             $isWorktree = Test-GissueIsWorktree $stillBusy.Repo
             if ($mergedAncestor) {
@@ -3861,10 +3863,12 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                 $prevEap = $ErrorActionPreference
                 try {
                     $ErrorActionPreference = 'Continue'
-                    $json = (& gh pr list --repo $ownerRepo --state open --json number,mergeable,statusCheckRollup --limit 200 2>$null | Out-String)
+                    Push-Location $repo
+                    try { $json = (& node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') pr list --state open --json number,mergeable,statusCheckRollup --limit 200 2>$null | Out-String) }
+                    finally { Pop-Location }
                     $ghExit = $LASTEXITCODE
                 } finally { $ErrorActionPreference = $prevEap }
-                if ($ghExit -ne 0) { throw "gh pr list 실패($ownerRepo, exit=$ghExit)" }
+                if ($ghExit -ne 0) { throw "git PR 조회 실패($ownerRepo, exit=$ghExit)" }
                 foreach ($p in @(ConvertTo-GissueJsonArray $json)) { if ($p) { $prs += $p } }
             }
             return ,$prs

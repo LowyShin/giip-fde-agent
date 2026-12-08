@@ -170,7 +170,8 @@ function Invoke-GhPrQuery($repoSpec, $ghArgs) {
         # 로컬 clone 이 없는 레포: --repo 로 직접 조회한다(cwd 무관).
         $slug = $Matches[1].Trim()
         try {
-            $out = & gh @ghArgs --repo $slug 2>$null
+            Push-Location $PSScriptRoot
+            try { $out = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') @ghArgs --repo $slug 2>$null } finally { Pop-Location }
             if ($LASTEXITCODE -ne 0) { return @() }
             return @(ConvertFrom-GhJsonRows $out)
         } catch { return @() }
@@ -178,7 +179,7 @@ function Invoke-GhPrQuery($repoSpec, $ghArgs) {
     if (-not (Test-Path $spec)) { return @() }
     Push-Location $spec
     try {
-        $out = & gh @ghArgs 2>$null
+        $out = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') @ghArgs 2>$null
         if ($LASTEXITCODE -ne 0) { return @() }
         return @(ConvertFrom-GhJsonRows $out)
     } catch {
@@ -689,15 +690,29 @@ function Get-PrDiffSummary($repo, $prNumber, $slug = $null) {
         return @{ files = ''; diff = '' }
     }
     try {
-        $filesJson = gh pr view $prNumber @repoArgs --json files 2>$null
         $fileList = ''
-        if ($LASTEXITCODE -eq 0 -and $filesJson) {
-            $filesObj = $filesJson | ConvertFrom-Json
-            $fileList = (@($filesObj.files) | ForEach-Object { "$($_.path) (+$($_.additions)/-$($_.deletions))" }) -join "`n"
-        }
         $diffText = ''
-        $diffRaw = gh pr diff $prNumber @repoArgs 2>$null
-        if ($LASTEXITCODE -eq 0 -and $diffRaw) {
+        $diffRaw = $null
+        $fromGit = $false
+        if ($pushed) {
+            # 로컬 clone 이 있으면 git 으로만 읽는다(rule 62). PR 끝은 refs/pull/N/head 로 받을 수 있다.
+            git fetch -q origin "refs/pull/$prNumber/head" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $tip = "$(git rev-parse FETCH_HEAD)"
+                # 이미 머지된 PR 은 머지 커밋의 첫 부모를 기준으로 잡아야 diff 가 비지 않는다.
+                $mergeCommit = "$(git log --all --merges --format='%H %P' 2>$null | Where-Object { ($_ -split ' ')[2] -eq $tip } | Select-Object -First 1)"
+                $against = if ($mergeCommit) { ($mergeCommit -split ' ')[1] } else { 'origin/HEAD' }
+                git rev-parse -q --verify "$against" 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) { $against = 'origin/main' }
+                $numstat = git diff --numstat "$against...$tip" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $numstat) {
+                    $fileList = (@($numstat) | ForEach-Object { $c = $_ -split "`t"; "$($c[2]) (+$($c[0])/-$($c[1]))" }) -join "`n"
+                    $diffRaw = git diff "$against...$tip" 2>$null
+                    $fromGit = $true
+                }
+            }
+        }
+        if ($diffRaw) {
             $diffText = ($diffRaw | Out-String)
             if ($diffText.Length -gt 6000) {
                 $diffText = $diffText.Substring(0, 3000) + "`n...[중략]...`n" + $diffText.Substring($diffText.Length - 3000)

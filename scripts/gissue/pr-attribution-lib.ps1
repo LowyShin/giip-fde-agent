@@ -138,48 +138,9 @@ function Parse-FileScopeVerdicts($text, $targetPaths) {
     return $result
 }
 
-# ─────────────────────────────────────────────────────────────────────────
-# 3. 후보 PR 조회 — 그 파일을 "동시에 건드리는" 다른 PR
-# ─────────────────────────────────────────────────────────────────────────
-# 후보 상태(기본값 open + closed-unmerged)의 근거:
-#   - open        : 지금 살아 있는 원 PR. 이번 사고에서 #741 이 바로 이 상태였다(사고 당시).
-#   - closed-unmerged : 사람이 "머지 불가"로 포기해 닫은 PR. 사고 수습 후의 #741 이 이 상태다.
-#   - merged 는 제외 : 이미 main 에 들어간 변경은 귀속 안내가 필요 없다(중복 코멘트만 늘어난다).
-# gh 의 `--state closed` 는 merged 까지 포함하므로 mergedAt 이 null 인 것만 남긴다.
-function Get-CandidatePrs($repo, $slug, $excludePrNumber, $limit = 100) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    $out = @()
-    Push-Location $repo
-    try {
-        foreach ($state in @('open', 'closed')) {
-            $json = gh pr list @repoArgs --state $state --json number,url,title,headRefName,state,mergedAt,files --limit $limit 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $json) { continue }
-            # [PS 5.1 함정] `@($json | ConvertFrom-Json)` 는 쓰지 말 것 — PowerShell 5.1 의
-            # ConvertFrom-Json 은 JSON 배열을 "요소 100개" 가 아니라 "배열 객체 1개" 로 파이프에 흘린다.
-            # 그래서 @() 로 감싸면 Count 가 항상 1 이 되어 목록이 통째로 사라진다(2026-09-14 실측:
-            # 후보 PR 100건이 0건으로 보였다). 먼저 변수에 대입해 배열로 만든 뒤 @() 로 감싼다.
-            $parsed = $json | ConvertFrom-Json
-            foreach ($pr in @($parsed)) {
-                if ($pr.mergedAt) { continue }                      # merged 제외
-                if ([int]$pr.number -eq [int]$excludePrNumber) { continue }
-                $out += [pscustomobject]@{
-                    number      = [int]$pr.number
-                    url         = $pr.url
-                    title       = $pr.title
-                    headRefName = $pr.headRefName
-                    state       = $pr.state
-                    paths       = @(@($pr.files) | ForEach-Object { $_.path })
-                }
-            }
-        }
-    } catch { } finally { Pop-Location }
-    return $out
-}
+# 3. 후보 PR 조회 — 제거됨 (giip 7862, 사용자 지시 2026-12-08): gh 호출을 전부 제거하면서
+#    후보 PR 조회(gh pr list)는 git 으로 같은 결과를 얻을 수 없어 기능을 뺐다.
 
-# ─────────────────────────────────────────────────────────────────────────
-# 4. 실질 no-op 판정 — 고아 PR 자동 정리(2순위)의 안전장치
-# ─────────────────────────────────────────────────────────────────────────
-# 파일 확장자별 주석 접두어. 여기 없는 확장자(예: .md/.json/.txt)는 "주석 개념 없음" 으로 보고
 # 어떤 변경도 실질 변경으로 취급한다 — .md 의 '#' 를 주석으로 오인해 문서 PR 을 no-op 으로
 # 판정하면 남의 작업물을 조용히 닫아버리게 된다(의도적으로 보수적).
 function Get-CommentPrefixesForPath($path) {
@@ -359,17 +320,4 @@ $action
 "@
 }
 
-# PR 에 이미 이 마커 + 이 상대 PR 번호를 담은 귀속 코멘트가 있는지(중복 방지).
-function Test-PrAlreadyAttributed($repo, $slug, $prNumber, $counterpartNumber) {
-    $repoArgs = if ($slug) { @('--repo', $slug) } else { @() }
-    Push-Location $repo
-    try {
-        $json = gh pr view $prNumber @repoArgs --json comments 2>$null
-        if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
-        foreach ($c in @(($json | ConvertFrom-Json).comments)) {
-            $body = "$($c.body)"
-            if ($body.Contains($script:AttributionMarker) -and $body -match "#$counterpartNumber(?!\d)") { return $true }
-        }
-    } catch { } finally { Pop-Location }
-    return $false
-}
+# Test-PrAlreadyAttributed — 제거됨 (giip 7862): PR 코멘트 조회는 git 으로 할 수 없어 기능을 뺐다.

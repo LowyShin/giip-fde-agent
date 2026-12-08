@@ -54,23 +54,14 @@ foreach ($repoPath in $RepoPaths) {
 
         Push-Location -LiteralPath $repoPath
         try {
-            $prJson = $null
-            try {
-                $prJson = gh pr list --state open --json number,url,title,mergeable,mergeStateStatus 2>&1
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Log "ERROR: gh pr list 실패 ($repoPath): $prJson"
-                    continue
-                }
-            } catch {
-                Write-Log "ERROR: gh pr list 예외 ($repoPath): $($_.Exception.Message)"
-                continue
-            }
+            $prJson = & node (Join-Path $Root 'lib/git-pr.mjs') pr list --state open --limit 200 --json number,title,url,headRefName,headRefOid
+            if ($LASTEXITCODE -ne 0) { Write-Log "ERROR: 열린 PR 조회 실패 ($repoPath)"; continue }
 
             $prs = $null
             try {
                 $prs = $prJson | ConvertFrom-Json
             } catch {
-                Write-Log "ERROR: gh pr list 응답 파싱 실패 ($repoPath): $($_.Exception.Message)"
+                Write-Log "ERROR: PR 목록 응답 파싱 실패 ($repoPath): $($_.Exception.Message)"
                 continue
             }
 
@@ -83,44 +74,52 @@ foreach ($repoPath in $RepoPaths) {
                 $num   = $pr.number
                 $title = $pr.title
                 $url   = $pr.url
-                $mergeable = "$($pr.mergeable)"
+                $head  = "$($pr.headRefName)"
+                $sha   = "$($pr.headRefOid)"
 
-                switch ($mergeable) {
-                    'MERGEABLE' {
-                        if ($DryRun) {
-                            Write-Log "[DRY-RUN] would merge PR #$num $title ($url)"
-                        } else {
-                            try {
-                                $mergeOut = gh pr merge $num --squash --delete-branch 2>&1
-                                if ($LASTEXITCODE -eq 0) {
-                                    Write-Log "[MERGED] PR #$num $title ($url)"
-                                    # 머지 직후 이 레포의 머지 집합 디스크 캐시를 비운다 — 다음 머지판정이
-                                    # 방금 머지된 브랜치를 stale 한 캐시 때문에 놓치지 않도록(lib/gh-cache.ps1).
-                                    if (Get-Command Clear-GissueMergedBranchDiskCache -ErrorAction SilentlyContinue) {
-                                        try {
-                                            $sweepOriginUrl = git remote get-url origin 2>$null
-                                            if ("$sweepOriginUrl" -match '[:/]([^/:]+)/([^/]+?)(\.git)?\s*$') {
-                                                Clear-GissueMergedBranchDiskCache -OwnerRepo "$($Matches[1])/$($Matches[2])"
-                                            }
-                                        } catch {}
-                                    }
-                                } else {
-                                    Write-Log "[FAILED] PR #$num merge failed: $mergeOut"
-                                }
-                            } catch {
-                                Write-Log "[FAILED] PR #$num merge failed: $($_.Exception.Message)"
-                            }
-                        }
+                # base 와 draft 여부는 git 에 없다. base=dev 가 규약인 bot/task-* 만 대상으로 한다.
+                # 거부된 커밋은 다시 시도하지 않는다.
+                if ($head -notlike 'bot/task-*') { continue }
+                $failedFile = Join-Path $LogDir 'merge-sweep-failed.txt'
+                if ((Test-Path -LiteralPath $failedFile) -and (Select-String -LiteralPath $failedFile -SimpleMatch $sha -Quiet)) { continue }
+                git rev-parse -q --verify refs/remotes/origin/dev 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { git merge-tree --write-tree origin/dev $sha 2>$null | Out-Null }
+                else { git merge-tree --write-tree origin/HEAD $sha 2>$null | Out-Null }
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Log "[SKIP-CONFLICT] PR #$num $title ($url) — conflicting, not touched (handled separately by PR gate sweep)"
+                    continue
+                }
+                if ($DryRun) { Write-Log "[DRY-RUN] would merge PR #$num $title ($url)"; continue }
+                # [giip 7862 · 사용자 지시 2026-12-08] gh 를 쓰지 않는다 — 로컬 git squash 머지로 대체한다.
+                #   전제: 작업 트리가 깨끗할 것(공유 체크아웃 보호), head 가 조회 시점 sha 와 같을 것
+                #   (종전 --match-head-commit 과 같은 역할). 어느 하나라도 어긋나면 건드리지 않는다.
+                try {
+                    $dirty = @(git status --porcelain 2>$null)
+                    if ($dirty.Count -gt 0) { Write-Log "[SKIP-DIRTY] PR #$num $title ($url) — 작업 트리에 미커밋 변경이 있어 건드리지 않음"; continue }
+                    git fetch origin "+refs/heads/${head}:refs/remotes/origin/${head}" 2>$null | Out-Null
+                    $curSha = "$(git rev-parse "refs/remotes/origin/$head" 2>$null)".Trim()
+                    if ($curSha -ne $sha) { Add-Content -LiteralPath $failedFile -Value $sha; Write-Log "[FAILED] PR #$num head moved ($sha -> $curSha)"; continue }
+                    $baseRef = 'dev'
+                    git rev-parse -q --verify refs/remotes/origin/dev 2>$null | Out-Null
+                    if ($LASTEXITCODE -ne 0) {
+                        $sym = "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>$null)".Trim()
+                        if ($sym -match '^origin/(.+)$') { $baseRef = $Matches[1] } else { $baseRef = 'main' }
                     }
-                    'CONFLICTING' {
-                        Write-Log "[SKIP-CONFLICT] PR #$num $title ($url) — conflicting, not touched (handled separately by PR gate sweep)"
-                    }
-                    'UNKNOWN' {
-                        Write-Log "[SKIP-UNKNOWN] PR #$num $title ($url) — GitHub still computing mergeability, will recheck next hourly run"
-                    }
-                    default {
-                        Write-Log "[SKIP-OTHER] PR #$num $title ($url) — mergeable=$mergeable"
-                    }
+                    $prevBranch = "$(git rev-parse --abbrev-ref HEAD 2>$null)".Trim()
+                    git checkout -q -B $baseRef "origin/$baseRef" 2>$null | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "checkout $baseRef failed" }
+                    git merge --squash $sha 2>$null | Out-Null
+                    if ($LASTEXITCODE -ne 0) { git merge --abort 2>$null | Out-Null; throw 'squash merge failed' }
+                    git commit -q -m "$title (#$num)" 2>$null | Out-Null
+                    if ($LASTEXITCODE -ne 0) { git reset --hard -q "origin/$baseRef" 2>$null | Out-Null; throw 'commit failed' }
+                    git push -q origin $baseRef 2>$null | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw 'push failed' }
+                    git push -q origin --delete $head 2>$null | Out-Null
+                    if ($prevBranch -and $prevBranch -ne 'HEAD' -and $prevBranch -ne $baseRef) { git checkout -q $prevBranch 2>$null | Out-Null }
+                    Write-Log "[MERGED] PR #$num $title ($url)"
+                } catch {
+                    Add-Content -LiteralPath $failedFile -Value $sha
+                    Write-Log "[FAILED] PR #$num merge failed: $($_.Exception.Message)"
                 }
             }
         } finally {
