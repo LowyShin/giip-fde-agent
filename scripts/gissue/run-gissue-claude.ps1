@@ -958,6 +958,12 @@ $CommonAbsoluteRules = @'
     금지) — **{PROJECT} 뿐 아니라 그 안에서 실제로 수정한 모든 nested git 레포 각각에 적용**한다.
     오케스트레이션 레포 하나만 PR 내고 나머지는 main 에 직접 push 하는 것은 금지. 각 이슈의 처리
     결과는 이슈 코멘트로 남긴다.
+  - **PR은 파일 본체가 실제로 바뀔 때만 만든다 (Lowy님 지시 2026-12-08)**: 위 작업 사이클의 PR은
+    코드·문서·설정 등 대상 파일의 본체 내용이 실제로 바뀌는 변경에만 적용한다. Slack·메일 기록
+    같은 단순 보고는 레포에 기록 파일로 만들지 말고 GIIP 이슈 코멘트·본문으로만 남긴다.
+    dashboard 변경 이력 행 추가·상태 문구 변경 같은 부기성 변경만으로는 PR을 만들지 않는다.
+    이슈 1건당 기록 파일 1개와 PR 1개를 기계적으로 만드는 것도 금지 — 본체 변경이 없으면 레포
+    산출물 없이 이슈 코멘트로만 남기고 끝낸다.
   - **GitHub API 사용 이력 기록(표준 절차)**: 이 작업에서 GitHub API(gh CLI·GitHub 커넥터·
     REST/GraphQL 직접 호출 중 무엇으로든)를 쓰면, 쓴 직후에 사용 이력을 1건 기록한다:
     python3 "{AGENT_REPO}/.agent/skills/github-api-usage-log/scripts/gh_usage_log.py" add
