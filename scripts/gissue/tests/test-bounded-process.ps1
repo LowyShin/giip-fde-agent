@@ -300,7 +300,7 @@ try {
     Assert-True ($swD.Elapsed.TotalSeconds -lt 25) 'D-3 정리 단계가 25초 안에 끝난다(한도 2초 + 여유)' "elapsed=$([int]$swD.Elapsed.TotalSeconds)초"
     Assert-Eq (@($rD.Removed).Count) 0 'D-4 멈추는 gh 면 삭제 0건'
     Assert-True (@($rD.ManualReview).Count -ge 1) 'D-5 해당 항목이 MANUAL-REVIEW 로 보류된다' "ManualReview=$(@($rD.ManualReview).Count)"
-    Assert-True (@($rD.ManualReview | Where-Object { $_.Reason -match '머지판정 실패' }).Count -ge 1) 'D-6 보류 사유가 머지판정 조회 실패이다' ((@($rD.ManualReview) | ForEach-Object { $_.Reason }) -join ' | ')
+    Assert-True (@($rD.ManualReview | Where-Object { $_.Reason -match '머지판정 조회 실패' }).Count -ge 1) 'D-6 보류 사유가 머지판정 조회 실패이다' ((@($rD.ManualReview) | ForEach-Object { $_.Reason }) -join ' | ')
     Assert-True (Test-Path -LiteralPath $wtD) 'D-7 보류된 worktree 가 디스크에 그대로 있다'
     Assert-True (-not $rD.Aborted) 'D-8 타임아웃은 Aborted(CRITICAL 중단)가 아니다'
     Assert-True (@($logD | Where-Object { $_ -match '시간 초과' }).Count -ge 1) 'D-9 시간 초과 로그가 남는다' ($logD -join ' | ')
