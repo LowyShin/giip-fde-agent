@@ -799,11 +799,11 @@ if ($IsLinux -and ($env:PATH -split ':') -notcontains '/usr/local/bin') { $env:P
 if ($IsLinux -and -not $env:GIT_CONFIG_COUNT) {
     $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = '*'
 }
-# (3) 외부 실행파일 — 이 러너는 node(목록/큐 조회) / bash(get-issue.sh) / gh(PR 조회·수정) 에
-#     의존한다. PATH 에 없으면 그 단계만 조용히 실패하므로, 시작 시 한 번 명시적으로 알린다.
+# (3) 외부 실행파일 — 이 러너는 node(목록/큐 조회) / bash(get-issue.sh) 에 의존한다.
+#     PATH 에 없으면 그 단계만 조용히 실패하므로, 시작 시 한 번 명시적으로 알린다.
+#     gh 는 쓰지 않는다 (사용자 지시 2026-12-08 — 스케줄러의 gh 호출 전부 제거).
 foreach ($dep in @(
-    @{ Cmd = 'node'; Why = '이슈 목록·우선순위 큐 조회(list-issues.js), isn 상태 배치조회(lib/get-isn-status.js)' },
-    @{ Cmd = 'gh';   Why = 'PR 조회/충돌·CI 수정([0]/[E] 단계), 병합 여부 확정 폴백' }
+    @{ Cmd = 'node'; Why = '이슈 목록·우선순위 큐 조회(list-issues.js), isn 상태 배치조회(lib/get-isn-status.js)' }
 )) {
     if (-not (Get-Command $dep.Cmd -ErrorAction SilentlyContinue)) {
         $script:PreflightWarned = $true
@@ -1121,22 +1121,23 @@ $BlockC = @'
     **수정이 발생한 레포 전부**에 대해 각각 "신규 브랜치 → 커밋 → PR" 사이클을 완료해야 한다.
     이 게이트의 통과 조건은 **"PR 존재" 단독이 아니라 "PR 존재 + CI green(또는 아래 4)의 명시적 예외 사유)"**다:
       1) 존재 확인: **수정한 레포마다 PR 이 실제로 존재하는지 확인**한다 — 브랜치 push 여부는
-         `git ls-remote origin <브랜치>`로, PR 개설 여부는 `gh pr list --head <브랜치>`로 확인한다
-         (PR 개설 여부는 GitHub 상태라 git으로 알 수 없다).
+         `git ls-remote origin <브랜치>`로, PR 개설 여부는
+         `node scripts/gissue/lib/git-pr.mjs pr list --head <브랜치>`로 확인한다.
          코드는 고쳤지만 어느 레포든 PR 까지 못 갔으면(사유 불문) → **`REVIEW` 로 두지 말고 `READY` 로
          되돌린다.** 무엇이 어디까지 됐고 PR 이 왜 안 됐는지 note 코멘트로 남겨, 다음 :07 실행이
          이어받아 PR 까지 완수하게 한다.
-      2) CI 확인(필수, PR 을 새로 만들거나 갱신 push 한 바로 그 자리에서 수행 — "PR 이 있으니 다음
-         단계로"라며 곧장 넘어가거나 "다음 :07([E])이 봐주겠지"로 미루지 않는다): `gh pr checks <번호>`
-         를 적당한 간격(예: 1~2분)으로 CI 가 끝날 때까지 이 세션 안에서 재조회한다. 타임아웃은 10~15분.
-      3) FAILURE 가 있으면: 새 절차를 만들지 말고 **[E] 규칙의 3~5단계(원인 규명 → 최소 수정 → 로컬
-         재검증 게이트, exit 0 확인 후에만 push)를 그대로 적용**한다. push 후에는 `gh pr checks` 로
-         재확인한다. 여러 번 시도해도 CI 가 안 고쳐지거나 원인이 이번 세션 범위 밖이면 → **REVIEW 로
-         올리지 말고** `READY` 로 되돌리거나, 사람 판단이 필요하면 그 사실을 note 에 명확히 남긴다.
-      4) 타임아웃까지도 CI 가 pending 이면: 그 사실을 note 로 남기고 다음 :07([E] 규칙)이 이어받게
-         한다 — 이 경우도 **`REVIEW` 로 올리지 않는다**(CI 결론이 안 났으므로 코드 완료가 아니다).
+      2) 로컬 재검증(필수, PR 을 새로 만들거나 갱신 push 한 바로 그 자리에서 수행 — "PR 이 있으니
+         다음 단계로"라며 곧장 넘어가거나 "다음 :07([E])이 봐주겠지"로 미루지 않는다): 이 프로젝트의
+         게이트·테스트를 로컬에서 실행해 exit 0 을 확인한다. CI 결과는 git 에 없는 정보이고 gh 는
+         금지돼 이 세션에서 조회하지 않는다 — CI 확인과 실패 대응은 커넥터 경로(감독 측)와 다음
+         :07([E])이 맡는다. 이 세션의 완료 조건은 로컬 게이트 통과 + push + merge-tree exit 0 이다.
+      3) 로컬 게이트가 실패하면: 새 절차를 만들지 말고 **[E] 규칙의 3~5단계(원인 규명 → 최소 수정 →
+         로컬 재검증 게이트, exit 0 확인 후에만 push)를 그대로 적용**한다. push 후 원격 반영은
+         `git ls-remote` 로 확인한다. 여러 번 시도해도 안 고쳐지거나 원인이 이번 세션 범위 밖이면 →
+         **REVIEW 로 올리지 말고** `READY` 로 되돌리거나, 사람 판단이 필요하면 그 사실을 note 에
+         명확히 남긴다.
       - 사람의 판단이 필요한 모호한 케이스(설계 결정, 데이터 확인 등 코드로 풀 수 없는 사안)만 `REVIEW`.
-      - **수정된 모든 레포에 PR 이 있고 CI 가 green 이면 → 곧바로 DONE 이 아니라 다음 Actionflow 게이트로 넘어간다.**
+      - **수정된 모든 레포에 PR 이 있고 로컬 재검증 게이트를 통과하면 → 곧바로 DONE 이 아니라 다음 Actionflow 게이트로 넘어간다.**
   - **Actionflow 테스트 게이트(필수, giip #981)**: 위 PR 완료 게이트를 통과한 뒤에만 실행한다. 이슈
     성격에 맞는 검증을 최소 1건 실제로 재현한다:
     - {PROJECT} 자체에 Actionflow 테스트 스크립트(그 프로젝트가 스스로 관리하는 `run-actionflow-test.ps1`
@@ -1266,21 +1267,25 @@ $BlockRepoMaint = @'
 [E] 열린 PR 의 CI/검증 실패 점검·수정 — 이 :07 실행마다 이슈 유무와 무관하게 항상 수행:
   이 CSN {CSN} 프로젝트({PROJECT}) 및 그 안에 실제로 발견되는 nested git 레포에서 "열려 있으면서
   CI/검증 체크가 실패(FAILURE/ERROR)한 PR" 을 찾아 고친다. 목적은 "validation 에러가 남은 채 방치된 PR" 제거.
-  1) 조회: 각 레포에서 `git fetch origin` 뒤 base 에 머지되지 않은 원격 브랜치를 열린 PR 후보로 수집하고
-     (머지 여부는 `git merge-base --is-ancestor`·`git cherry` 로 판정 — 규칙 62), 후보마다 PR 번호를
-     `gh pr list --head <브랜치>` 로 얻은 뒤 `gh pr checks <번호>` 로 실패 체크 유무를 본다
-     (체크 상태는 git 에 없는 정보라 gh 로 확인한다). 실패 체크가 없으면 그 PR 은 건너뛴다.
+  1) 조회: 각 레포에서 `node scripts/gissue/lib/git-pr.mjs pr list --state open` 으로 열린 PR 을
+     얻고, 각 PR 브랜치를 체크아웃해 이 프로젝트의 로컬 검증(게이트·테스트)을 실행해 실패를 찾는다.
+     CI 결과 자체는 git 에 없어 이 단계에서 보지 않는다 — CI 실패의 감지는 커넥터 경로(감독 측)가
+     맡고, 이 단계는 로컬에서 재현되는 실패를 없앤다. 로컬 검증이 통과하는 PR 은 건너뛴다.
   2) 대상 제외: 최근 10분 이내 새로 push 되어 CI 가 아직 도는(pending/in_progress) PR 은 결과 대기.
      또, 다른 세션이 방금 만든 브랜치(60분 미만 활동)로 판단되면 중복 처리 방지를 위해 건너뛴다.
-  3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 `gh run view <runId> --log-failed` 등으로 실패 로그를
-     읽어 근본 원인을 확정한다. 추측 금지 — 로컬에서 그 검증을 재현해 같은 실패를 본 뒤에만 고친다.
+  3) 원인 규명: 대상 PR 브랜치를 체크아웃하고 실패한 검증을 로컬에서 재현해 근본 원인을 확정한다.
+     추측 금지 — 같은 실패를 눈으로 본 뒤에만 고친다. (CI 실패 로그가 필요한 경우는 커넥터 경로로
+     감독 측에 넘긴다 — gh 는 쓰지 않는다.)
   4) 최소 수정: 실패 원인만 그 PR 브랜치 위에 수술적으로 수정한다. 이 프로젝트의 성역 지정 파일은 절대
      수정 금지 — 로케일 키 누락/파리티, 린트, 타입, 빌드 스크립트 등 프로젝트 코드/설정 내에서만 해결한다.
   5) 로컬 재검증 게이트(필수): 실패했던 검증을 로컬에서 실행해 exit 0(무결점)을 확인한 "뒤에만" push 한다.
      **Validation 에러가 남아 있으면 절대 push/PR 하지 않는다**(이 규칙 위반이 바로 재발 방지 대상).
-  6) push 후 확인: 잠시 뒤 `gh pr checks <번호>` 로 CI 가 green 으로 돌아오는지 확인한다(라이브 검증 = 완료 정의).
+  6) push 후 확인: 원격 반영을 `git ls-remote origin <브랜치>` 로 확인한다. CI 가 green 으로
+     돌아오는지의 확인은 커넥터 경로(감독 측)가 맡는다 — 이 단계의 완료 정의는 로컬 재검증 통과와
+     원격 반영 확인까지다.
   7) 보고: 연관 giip 이슈가 있으면 그 이슈에 원인·조치·PR 링크를 result 코멘트로 남긴다. 동일 목적의
-     잘못된 base/중복 PR 이 있으면 사유 코멘트 후 close 하고 하나로 일원화한다.
+     잘못된 base/중복 PR 이 있으면 사유를 연관 이슈에 남기고, close 는 커넥터 경로(감독 측)에
+     맡긴다(gh 는 쓰지 않는다).
   8) 못 고치는 경우: 억지로 고치지 말고 PR(및 연관 이슈)에 진단 코멘트만 남기고 넘어간다.
 
 [F] Orphan auto-unblock stash 구조 — 이 :07 실행마다 이슈 유무와 무관하게 항상 수행 (giip-791/giip-800):
@@ -1321,7 +1326,7 @@ $BlockRepoMaint = @'
        근본원인이 "엉뚱한 worktree 에서 찾아서 오탐"이었으므로, 어느 저장소/워크트리를 봤는지도 같이
        명시하고 반드시 해당 이슈가 실제로 참조하는 레포의 main 브랜치 기준으로 확인한다.**
      - "PR 이 없다" 주장 → `git ls-remote origin <branch>` 와 머지 여부(git merge-base --is-ancestor·
-       git cherry)로 실제 재확인한다 (PR 개설 여부 자체가 쟁점이면 그때만 gh pr list --head <branch>).
+       git cherry), `node scripts/gissue/lib/git-pr.mjs pr list --head <branch>` 로 실제 재확인한다.
      - "테스트 실패" 주장 → 가능하면 재실행하거나 최소 관련 로그/커밋 존재를 재확인한다.
   5. 재확인 결과에 따라 처리한다:
      - **주장이 맞으면**: 아무 것도 하지 않는다(불필요한 코멘트 생성 금지, 조용히 통과).
