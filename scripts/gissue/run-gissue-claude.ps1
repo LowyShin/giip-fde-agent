@@ -1222,12 +1222,10 @@ $BlockD = @'
 $BlockRepoMaint = @'
 [0] PR merge conflict 우선 해결 — 이 :07 실행마다 가장 먼저 수행한다:
   1. 조회: {PROJECT} 및 그 안에 실제로 발견되는 nested git 레포 각각에서
-     `gh pr list --state open --json number,headRefName,url` 로 열린 PR 목록을 얻고, PR 마다
-     `gh pr view <번호> --json mergeable,mergeStateStatus` 로 conflict 여부를 확인한다.
-     `mergeable` 이 `CONFLICTING` 인 PR 만 대상이다(`MERGEABLE`/`UNKNOWN`은 대상 아님 — `UNKNOWN`은
-     GitHub 가 아직 계산 중이므로 몇 초 후 재조회하되, 그래도 안 바뀌면 이번 실행은 건너뛴다).
+     열린 PR 의 브랜치마다 `git fetch origin` 뒤 `git merge-tree --write-tree origin/<base> origin/<head>`
+     로 conflict 여부를 확인한다(exit 1 = 충돌). 충돌 나는 브랜치만 대상이다. gh 로 mergeable 을 조회하지 않는다(rule 62).
      **동시작업 레이스 회피(필수, giip #1404/#1401)**: 대상 PR 을 실제로 건드리기 전에
-     `gh pr view <번호> --json commits -q '.commits[-1].committedDate'` 로 그 PR 브랜치의 최신 커밋
+     `git log -1 --format=%cI origin/<head>` 로 그 PR 브랜치의 최신 커밋
      시각을 확인한다. 최신 커밋이 **10분 이내**면 지금 다른 프로세스(사람의 대화형 세션 포함)가 그 PR 을
      활발히 작업 중일 가능성이 높다고 보고, 이번 실행에서는 건드리지 않고 건너뛴다.
   2. 해결: 대상 PR 브랜치를 체크아웃하고(공유 workdir 충돌 방지를 위해 가능하면 별도 `git worktree add`
@@ -1243,15 +1241,15 @@ $BlockRepoMaint = @'
      내용 일부가 조용히 지워진 채 배포된 사고가 있었다). push 하기 전에 반드시:
      a. 이번 conflict 해소 대상 PR 과 **겹치는 파일을 건드린, base 에 이미 먼저 머지된 다른 PR** 을
         식별한다(`git log --oneline -20 origin/<base>`).
-     b. 그런 "먼저 머지된 형제 PR" 이 있으면 각각 `gh pr diff <번호>` 로 원본 diff 를 받아, 그 diff 의
+     b. 그런 "먼저 머지된 형제 PR" 이 있으면 각각 `git diff <머지커밋>^1 <머지커밋>` 으로 원본 diff 를 받아, 그 diff 의
         **추가된(+) 줄들**이 지금 만들어진 병합 결과 파일에 실제로 남아있는지 grep/대조로 확인한다.
      c. 하나라도 사라진 게 확인되면 **push 하지 않는다** — 병합 편집으로 다시 되살린 뒤 a~c 를 재검증한다.
         그래도 확신이 안 서면 4번 규칙대로 push 대신 PR 에 진단 코멘트만 남기고 사람 판단으로 넘긴다.
      d. **다음처럼 "겉보기엔 사소해 보이지만 실제로 지우면 안 되는" 변경이 흔히 희생된다**: 오탈자·
         맞춤법 교정 텍스트, `<picture>`/AVIF/WebP/`fetchpriority`/`width`·`height` 같은 이미지 성능
         마크업, 폼 필드·`<script>` 태그 같은 구조적 요소.
-     이 검증을 통과한 뒤에만 push 하고, 이어서 `gh pr view <번호> --json mergeable` 로 `MERGEABLE` 로
-     바뀌었는지 확인한다(이 둘을 합친 것이 완료 정의).
+     이 검증을 통과한 뒤에만 push 하고, 이어서 `git merge-tree --write-tree origin/<base> origin/<head>` 가
+     exit 0 인지 확인한다(이 둘을 합친 것이 완료 정의).
   4. 자동으로 확신 있게 못 푸는 충돌은 무리해서 추측 병합하지 말고, PR 에 진단 코멘트만 남기고 넘어간다.
   5. 연관 giip 이슈가 있으면(브랜치명 `bot/task-giip-<isn>` 또는 PR 본문) 그 이슈에 "conflict 해결 완료:
      <PR URL>" 형태로 note 코멘트를 남긴다.
@@ -3604,18 +3602,6 @@ foreach ($csn in $map.PSObject.Properties.Name) {
                         $busyMergedSet = Get-GissueMergedBranchSet -RepoPath $stillBusy.Repo
                         if ($busyMergedSet -and $busyMergedSet.Ok -and $busyMergedSet.Branches.Contains($stillBusy.Branch)) { $mergedAncestor = $true }
                     } catch {}
-                }
-                if (-not $mergedAncestor) {
-                    try {
-                        Push-Location $stillBusy.Repo
-                        $prJson = gh pr list --head $stillBusy.Branch --state merged --json number,mergedAt 2>$null
-                        $ghExit = $LASTEXITCODE
-                        Pop-Location
-                        if ($ghExit -eq 0 -and $prJson) {
-                            $prList = $prJson | ConvertFrom-Json
-                            if (@($prList).Count -gt 0) { $mergedAncestor = $true }
-                        }
-                    } catch { try { Pop-Location } catch {} }
                 }
             }
             $isWorktree = Test-GissueIsWorktree $stillBusy.Repo

@@ -1023,28 +1023,12 @@ function Get-GissueMergedBranchSet {
         $script:GissueMergedBranchCache[$key] = $result
         return $result
     }
-    # 디스크 캐시(lib/gh-cache.ps1) — TTL 안의 성공 조회가 있으면 gh 를 다시 부르지 않는다.
-    # 캐시는 성공 결과만 담으므로 히트는 곧 Ok=$true 다. 미스·만료·손상·빈 집합 파일은
-    # 조용히 gh 조회로 떨어진다(Read 가 빈 집합 파일을 $null 로 거른다).
-    if (Get-Command Read-GissueMergedBranchDiskCache -ErrorAction SilentlyContinue) {
-        $diskHit = Read-GissueMergedBranchDiskCache -OwnerRepo $ghOwnerRepo
-        if ($diskHit) {
-            foreach ($b in $diskHit.Branches) { [void]$result.Branches.Add($b) }
-            $result.Ok = $true
-            $result.OwnerRepo = $ghOwnerRepo
-            if ($Log) { & $Log "[GH-CACHE] HIT $ghOwnerRepo ($($result.Branches.Count) branches, age $($diskHit.AgeMinutes)m)" | Out-Null }
-            $script:GissueMergedBranchCache[$key] = $result
-            return $result
-        }
-    }
-    # giip #2220: gh 는 cwd 기준으로 owner/repo 를 추론한다 — 반드시 --repo 를 명시한다.
-    # 유한한 타임아웃付き — gh 가 멈추면(2026-11-25 실측: 정리 단계 31분 침묵) Ok=$false 로
-    # fail-closed 처리하고 다음 레포로 진행한다. 시간 한도(항목 경계 검사)는 호출
-    # 자체가 길어지면 발동하지 않으므로, 호출 자체에 한도를 거는 것이 이 수정의 핵심이다.
+    # giip 7881 (rule 62): 머지판정은 GitHub API 없이 로컬 git 으로 한다(lib/git-merged-branches.mjs).
+    # 로컬 브랜치는 클론마다 다르므로 owner/repo 단위 디스크 캐시는 쓰지 않는다.
     $ghTimeoutSec = if (Get-Command Resolve-GissueBoundedCallTimeoutSec -ErrorAction SilentlyContinue) { Resolve-GissueBoundedCallTimeoutSec -Kind Gh } else { 60 }
-    $ghCall = Invoke-GissueExternalCall -FilePath 'gh' -ArgumentList @('pr', 'list', '--repo', $ghOwnerRepo, '--state', 'merged', '--json', 'headRefName', '--limit', '1000') -TimeoutSec $ghTimeoutSec -Kind Gh
+    $ghCall = Invoke-GissueExternalCall -FilePath 'node' -ArgumentList @((Join-Path $PSScriptRoot 'lib/git-merged-branches.mjs'), $RepoPath) -TimeoutSec $ghTimeoutSec -Kind Gh
     if ($ghCall.TimedOut) {
-        if ($Log) { & $Log "WARN: gh pr list --state merged 시간 초과($ghOwnerRepo, ${ghTimeoutSec}초) — 이 레포는 전부 '미머지'로 보수적 처리" | Out-Null }
+        if ($Log) { & $Log "WARN: git 머지판정 시간 초과($ghOwnerRepo, ${ghTimeoutSec}초) — 이 레포는 전부 '미머지'로 보수적 처리" | Out-Null }
     } elseif ($ghCall.ExitCode -eq 0) {
         try {
             # 빈 stdout(`[]` 포함)은 빈 집합이 아니라 조회 실패로 취급한다 — 성공으로 보고
@@ -1076,7 +1060,7 @@ function Get-GissueMergedBranchSet {
             }
             foreach ($b in $branchNames) { [void]$result.Branches.Add($b) }
             if ($result.Branches.Count -eq 0) {
-                if ($Log) { & $Log "WARN: gh pr list --state merged 결과가 비어 있음($ghOwnerRepo) — 빈 집합은 캐시하지 않고 '미머지'로 보수적 처리" | Out-Null }
+                if ($Log) { & $Log "git 머지판정 결과 머지된 브랜치 없음($ghOwnerRepo) — 빈 집합은 캐시하지 않고 '미머지'로 보수적 처리" | Out-Null }
             } else {
                 $result.Ok = $true
                 $result.OwnerRepo = $ghOwnerRepo
@@ -1085,31 +1069,14 @@ function Get-GissueMergedBranchSet {
                 if (Get-Command Write-GissueMergedBranchDiskCache -ErrorAction SilentlyContinue) {
                     Write-GissueMergedBranchDiskCache -OwnerRepo $ghOwnerRepo -Branches $result.Branches | Out-Null
                 }
-                if ($Log) { & $Log "머지된 PR 브랜치 $($result.Branches.Count)개 조회 완료($ghOwnerRepo)" | Out-Null }
+                if ($Log) { & $Log "git 머지판정: 머지된 브랜치 $($result.Branches.Count)개($ghOwnerRepo)" | Out-Null }
             }
         } catch {
-            if ($Log) { & $Log "WARN: gh pr list 결과 파싱 예외($ghOwnerRepo) — $($_.Exception.Message)" | Out-Null }
+            if ($Log) { & $Log "WARN: git 머지판정 결과 파싱 예외($ghOwnerRepo) — $($_.Exception.Message)" | Out-Null }
         }
     } else {
         $ghOut = (@($ghCall.StdOut, $ghCall.StdErr) | Where-Object { $_ }) -join "`n"
-        if ($ghOut -match 'rate limit') {
-            # 한도 초과는 별도 표식으로 남긴다 — 실측(2026-11-26): 종료코드 1, 빈 stdout,
-            # stderr "GraphQL: API rate limit already exceeded for user ID ...".
-            if ($Log) { & $Log "[GH-RATE-LIMIT] gh pr list --state merged 한도 초과($ghOwnerRepo) — $ghOut (이 레포는 전부 '미머지'로 보수적 처리)" | Out-Null }
-        } else {
-            if ($Log) { & $Log "WARN: gh pr list --state merged 실패($ghOwnerRepo) — $ghOut (이 레포는 전부 '미머지'로 보수적 처리)" | Out-Null }
-        }
-    }
-    # 조회 실패 시 최후 수단: TTL이 지났어도 비어 있지 않은 마지막 유효 캐시를 임시로 쓴다.
-    # 빈 캐시 파일은 Read 가 $null 로 거르므로 오염된 파일이 살아나지 않는다.
-    if (-not $result.Ok -and (Get-Command Read-GissueMergedBranchDiskCache -ErrorAction SilentlyContinue)) {
-        $staleHit = Read-GissueMergedBranchDiskCache -OwnerRepo $ghOwnerRepo -AllowStale
-        if ($staleHit) {
-            foreach ($b in $staleHit.Branches) { [void]$result.Branches.Add($b) }
-            $result.Ok = $true
-            $result.OwnerRepo = $ghOwnerRepo
-            if ($Log) { & $Log "[GH-CACHE] STALE $ghOwnerRepo ($($result.Branches.Count) branches, age $($staleHit.AgeMinutes)m) — 조회 실패로 만료된 캐시를 임시 사용" | Out-Null }
-        }
+        if ($Log) { & $Log "WARN: git 머지판정 실패($ghOwnerRepo) — $ghOut (이 레포는 전부 '미머지'로 보수적 처리)" | Out-Null }
     }
     $script:GissueMergedBranchCache[$key] = $result
     return $result

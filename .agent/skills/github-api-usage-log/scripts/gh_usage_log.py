@@ -9,7 +9,7 @@ connector 경유는 --route connector (앱 토큰이라 한도가 별도 — 스
 import argparse, json, os, subprocess, sys
 from datetime import datetime, timezone, timedelta
 
-LOG = os.path.expanduser("~/workspace/github-api-usage/log.jsonl")
+LOG = os.path.expanduser(os.environ.get("GITHUB_API_USAGE_LOG") or "~/workspace/github-api-usage/log.jsonl")
 JST = timezone(timedelta(hours=9))
 
 def snapshot():
