@@ -195,6 +195,10 @@ function Close-OrphanPr($repo, $slug, $prNumber) {
 }
 
 # ── 본 처리 ─────────────────────────────────────────────────────────────
+# giip 7881: 이 스윕의 결과물(PR 코멘트·PR close)은 git 으로 할 수 없고 gh 는 pr create/merge 만 허용된다.
+Write-AttrLog '비활성: PR 코멘트·close 는 허용되지 않습니다(giip 7881).'
+return
+
 $repos = Get-NestedRepoPaths $Workdir
 Write-AttrLog "시작: Workdir=$Workdir, repos=$(@($repos | ForEach-Object { Split-Path -Leaf $_ }) -join ',')$(if($DryRun){' [DRYRUN — 코멘트/close 없음]'}else{' [LIVE]'})"
 
