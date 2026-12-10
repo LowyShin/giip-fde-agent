@@ -161,7 +161,7 @@ REVIEW/TESTED 이슈에 연결된 워크트리와 `git worktree list` 에 정식
 > 회귀 테스트: `scripts/gissue/tests/test-worktree-claude-session-guard.ps1`.
 
 > **확장(2026-11-27, giip 6401/6423)** — 위 "고유 커밋 없음"(조상) 판정은 **격리 계열 전용이 아니다**.
-> **모든 worktree** 에 병행한다. 추가한 이유: `gh pr list --state merged --json headRefName` 는
+> **모든 worktree** 에 병행한다. 추가한 이유(당시 머지판정이던 `gh pr list --state merged --json headRefName` 는 giip 7881 에서 git 으로, 2026-12-08 에 gh 전면 제거로 대체됨): 그 PR 목록은
 > **PR 헤드 브랜치 이름**만 준다. PR 이 없는 로컬 전용 검증 브랜치이거나 PR 헤드 이름과 worktree 의
 > **로컬 브랜치 이름**이 다르면 그 worktree 는 PR 머지 게이트만으로는 **영영** '미머지' 로 남아
 > **정리 대상이 0건**이 된다 — 무한 누적의 잔류 경로다. 실측(giip 6401, 2026-11-26): 이 레포 잔여
@@ -275,7 +275,8 @@ AK 자체는 이 레포에서 발급/조회할 수 없습니다(DB 전용). 절�
 
 어느 프로젝트 폴더 아래에도 clone 되지 않은 레포(예: `LowyShin/giipAgentLinux`)의 PR 은 워크디렉터리
 스캔으로는 절대 안 잡혀, PR-gate 가 "PR 없음"으로 REVIEW 를 되돌립니다. `audit-extra-repos.json`
-의 `slugs` 에 `OWNER/REPO` 를 적으면 로컬 clone 없이 `gh pr list --repo <slug>` 로 직접 조회합니다.
+의 `slugs` 에 `OWNER/REPO` 를 적으면 로컬 clone 없이 `gh pr list --repo <slug>` 로 직접 조회했습니다.
+**(2026-12-08 사용자 지시로 gh 조회가 제거됐다 — `slug:` 항목은 현재 조회·판정되지 않고 `[NO-GH]` 로 건너뜁니다. 아래 "gh 제거" 절 참고.)**
 
 **PowerShell(`Get-ExtraAuditRepoSlugs` in `gissue-audit-lib.ps1`)과 Node(`loadExtraRepoSlugs` in
 `lib/audit-repos.mjs`)가 반드시 같은 파일을 읽습니다 — 한쪽만 넓히면 같은 오탐이 계속 납니다**
@@ -443,6 +444,11 @@ Shadow 가 쌓이지 않던 원인(수정됨): `review-done-audit.ps1` 은 `pr-g
 | (b) 판정 실패 | PR 귀속은 맞는데 **진행 코멘트 형식 같은 사소한 사유**로 되돌려짐(giip #4839). | **체크리스트 게이트**(아래) |
 
 ### 증거 4면 탐색 (정본: `lib/pr-lookup.mjs`)
+
+> **2026-12-08 갱신(사용자 지시: 스케줄러 gh 제거)** — 아래 표의 `gh api`/`gh search`/`gh pr list` 탐색은 **더 이상 실행되지 않는다**
+> (`lib/pr-lookup.mjs` 의 `execGh` 는 주입기가 없으면 `ok:false` + `[NO-GH]`). 표는 "종전 설계"로 남긴다(rule 64). 지금의 대체는
+> `gissue-audit-lib.ps1` 의 `Get-GitMergedEvidenceForIsn`(git 머지 양성 증거만)이며, **증거 0건 = "PR 없음"이 아니라 "판정 불가"**라
+> 되돌림·"PR 없음" 단정을 하지 않는다. 자세한 호출 지점·사라진 기능은 `hourly-issue-scheduler-runtime.md` §"스케줄러 gh 제거".
 
 | 면 | 탐색 | 비고 |
 |---|---|---|

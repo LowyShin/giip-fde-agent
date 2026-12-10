@@ -969,7 +969,7 @@ $CommonAbsoluteRules = @'
     기록성 건)뿐이면, 상태 루트(PENDING→READY→IN_PROGRESS→REVIEW)를 태우지 말고 등록하는 그 자리에서
     DONE 으로 등록한다 (register-issue.js --status DONE). 실제 작업·답신·확인이 필요한 건만 통상 루트로
     등록한다.
-  - **GitHub API 사용 이력 기록(표준 절차)**: 이 작업에서 GitHub API(gh CLI·GitHub 커넥터·
+  - **GitHub API 사용 이력 기록(표준 절차)**: 이 작업에서 GitHub API(GitHub CLI·GitHub 커넥터·
     REST/GraphQL 직접 호출 중 무엇으로든)를 쓰면, 쓴 직후에 사용 이력을 1건 기록한다:
     python3 "{AGENT_REPO}/.agent/skills/github-api-usage-log/scripts/gh_usage_log.py" add
     --csn {CSN} --issue <이 이슈 번호> --route <gh|connector|api> --op "<수행한 작업>"

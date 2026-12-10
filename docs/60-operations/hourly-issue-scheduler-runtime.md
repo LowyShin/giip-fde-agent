@@ -632,6 +632,9 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 
 ## 머지 집합 디스크 캐시 (gh-cache) — gh 중복 호출 제거
 
+> **2026-12-08 갱신**: 머지판정은 giip 7881(커밋 9f62c5e)에서 이미 git(`lib/git-merged-branches.mjs`)으로 바뀌었고, 같은 날 사용자 지시로 스케줄러의 gh 가 전면 제거됐다.
+> 아래 gh 호출·TTL 설명은 종전 설계다(rule 64 — 삭제하지 않고 남긴다). `lib/gh-cache.ps1` 은 git 머지 집합 결과를 캐시에 쓰는 데만 남아 있다.
+
 머지판정(`worktree-safety.ps1` 의 `Get-GissueMergedBranchSet`)은 레포마다 `gh pr list --state merged --limit 1000` 를 부른다. 이 조회는 GitHub GraphQL 예산(계정 전체 공유)을 먹는데, 프로세스 내 캐시만으로는 매시 러너·CSN별 잡·스윕이 같은 레포를 각자 다시 조회한다. 예산이 소진되면 조회가 전부 실패해 머지판정이 fail-closed 로 닫히고 MANUAL-REVIEW 가 폭증한다.
 
 - **구현**: `scripts/gissue/lib/gh-cache.ps1` — 성공한 조회 결과만 디스크에 남겨 프로세스 너머로 공유한다. 실패는 절대 캐시하지 않으므로 fail-closed 동작은 그대로다.
@@ -666,3 +669,30 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 - **수정**: `scripts/gissue/gissue-audit-lib.ps1` 최상위 가드(`Test-GissueGairCsnAllowed` 존재 확인)를 `Test-Path function:` 으로 교체했다.
 - **테스트**: `scripts/gissue/tests/test-job-init-audit-lib-guard.ps1` (3건) — A1: 잡 init 에서 audit-lib 닷소싱 후 잡이 완료되고 판정 함수가 적재된다. F1 [기대 FAIL 음성 대조군]: 구 `Get-Command` 가드가 잡 init 에 있으면 잡이 `Running startup script threw an error` 로 실패한다. C1: audit-lib 최상위 코드 줄에 `Get-Command` 존재 확인이 없다. 구 코드에서는 A1·C1이 실패하고 F1만 통과함을 확인했다(구 코드 A1 실패 문구가 호스트 로그의 오류와 일치한다).
 - **후속(미구현)**: 같은 최상위 패턴이 있는 다른 라이브러리(`lib/unmapped-csn-guard.ps1:36,39`, `page-feedback-analyze.ps1:60` — 잡 init 경로가 아니라 스윕·독립 스크립트에서만 닷소싱됨)는 별도 이슈로 이관해 같은 방식으로 교체한다.
+
+## 스케줄러 gh 제거 (2026-12-08, 사용자 지시)
+
+**배경**: GitHub API 한도 소진이 반복돼 스케줄러가 마비됐다. 사용자 지시 2026-12-08: "스케줄러 gh 쓰는 것 전부 제거". 이어서 정정: **`gh pr create` 와 `gh pr merge` 두 가지만 허용**(slack-bot 의 PR 생성), 그 외 `gh pr list/view/checks/comment/close`·`gh api`·`gh auth status` 등은 전면 제거.
+curl/Invoke-RestMethod/fetch 로 GitHub REST 를 직접 부르는 우회도 하지 않는다. 판정 불가 = 아무것도 하지 않는다(쓰기 오발동 금지). 정본 로그 문구: `[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음`(공통 헬퍼 `lib/no-gh.ps1` 의 `Write-NoGhLog`).
+
+**호출 지점과 새 처리** (종전 본문은 커밋 c4aa58a):
+
+| 파일 | 종전 gh 호출 | 새 처리 |
+|---|---|---|
+| `gissue-audit-lib.ps1` `Invoke-GhPrQuery` | `gh pr list/view` (레포·slug 별 PR 조회) | 기능 제거 — 항상 빈 목록 + `[NO-GH]`. 빈 목록을 "PR 없음"으로 쓰는 쓰기는 `Test-GissuePrJudgementAvailable`(항상 false)로 차단 |
+| `gissue-audit-lib.ps1` `Get-LegacyIssuePrCandidates`/`Get-IssuePrAttribution` | 기대 브랜치·넓은 검색·조직 전 검색 | git 대체 — `Get-GitMergedEvidenceForIsn`(기준 브랜치 커밋 메시지의 `giip <isn>` 흔적 / 머지된 원격 브랜치: 조상·머지 커밋 부모·변경 파일 내용 동일). 양성 증거만 얻고 증거 0건은 "판정 불가"(`Known=$false`) |
+| `gissue-audit-lib.ps1` `Get-IssuePrAttributionViaNode`·`Get-IssuePrInfoViaNode` | `pr-lookup-cli.mjs`(gh search/api) | 기능 제거 — 항상 `$null` |
+| `gissue-audit-lib.ps1` `Get-PrDiffSummary` | clone 없을 때 `gh pr view --json files`·`gh pr diff` | 판정 불가 — 빈 값 + `[NO-GH]` (clone 이 있으면 종전대로 git) |
+| `lib/pr-lookup.mjs` `execGh` | `spawnSync('gh', …)` | 기능 제거 — 주입기(테스트용 `setGhSpawn`)가 없으면 `ok:false` + `NO_GH_ERR`. `audit-review-prs.mjs` 는 `ok:false` 를 `undetermined` 로 분류해 "PR 없음 의심" 목록·코멘트에서 제외 |
+| `pr-gate-sweep.ps1` | REVIEW 큐 PR 존재/diff 판정(→ READY 되돌림 등) | 기능 제거 — 진입 즉시 `[NO-GH]` 후 종료(상태·코멘트 변경 0건) |
+| `review-done-audit.ps1` | `Test-IssueHasMergedPr/HasPr`(gh), `Get-PrUpdatedAtHours`(`gh pr list`) | git 대체(머지 증거 있으면 종전대로 PASS/FINAL) + 증거 없음은 `[NO-GH]` 로 판정 불가 → DONE→READY 되돌림 안 함. `Get-PrUpdatedAtHours` 는 -1 |
+| `review-merged-presweep.ps1` | `Invoke-GhPrQuery`(merged PR 번호/URL) | git 대체 — 근거 코멘트에 PR 번호 대신 git 머지 증거를 적는다(번호는 모른다) |
+| `pr-attribution-sweep.ps1`·`pr-attribution-lib.ps1` | `gh pr list/view/comment/close` | 기능 제거 — 진입 즉시 `[NO-GH]` 후 종료. `Get-CandidatePrs`=빈 목록, `Test-PrAlreadyAttributed`=`$true`(보수적) |
+| `merge-standing-prs.ps1` | `gh api …/pulls?state=open` 후 git 머지 | 기능 제거 — 진입 즉시 `[NO-GH]` 후 `return`(머지 0건) |
+| `run-gissue-claude.ps1` | PREFLIGHT gh 점검, `Get-GissueRepoMaintOpenPrs`(`gh pr list`), 프롬프트의 `gh pr view/list/checks/run view` 안내 | 점검 항목 삭제, 포트=항상 0건, 프롬프트의 PR 존재·CI 확인은 git ls-remote·로컬 재검증으로 대체하고 [E] 단계는 수행 안 함 |
+| `slack-bot/task-manager.js`·`slack-bot-minimax/task-manager.js` | `gh pr list --head`(기존 PR 확인), `gh pr create`, `gh pr list`(열린 PR 충돌 게이트) | `gh pr create` 만 유지(기존 PR 이면 create 의 오류 출력에서 URL 파싱, 실패하면 compare URL 폴백). 충돌 게이트는 통과 + `[NO-GH]` |
+| `slack-bot/tools/test-live-pipeline.js` | `gh auth status` | `git ls-remote origin HEAD` |
+
+**사라지는 기능**: ① REVIEW/DONE 의 "PR 없음·미머지" 자동 되돌림, ② 열린 PR 자동 머지 스윕, ③ PR 동시 변경 귀속 코멘트·고아 PR 종료, ④ 정비 [0]/[E](PR 충돌·CI 실패 수정), ⑤ 봇의 열린-PR 충돌 게이트(**안전성 약화**: 같은 파일을 대상으로 한 미머지 PR 이 있어도 새 PR 이 만들어져 나중에 충돌할 수 있다), ⑥ GitHub CI 상태 확인.
+**사람의 할 일**: PR 머지·CI 확인·충돌 해소는 PR 화면에서 직접 한다. slack-bot 이 올린 PR 이 compare URL 로 안내되면 사람이 연다. 미사용이 된 `lib/gh-cache.ps1`·`lib/pr-lookup-cli.mjs`·`lib/pr-lookup.mjs` 의 gh 기반 규칙(`prMatchesIsn` 등 순수 판정 규칙)은 삭제하지 않고 남긴다(rule 64).
+**테스트**: `scripts/gissue/tests/test-no-gh.ps1` — 정적 스캔(허용 외 gh 호출 0건) + 픽스처(기대 FAIL) + stub 동작 확인.

@@ -16,7 +16,7 @@
  *   SLACK_BOT_TOKEN / SLACK_APP_TOKEN   Slack 자격증명 (slack-bot/.env)
  *   FDE_TEST_SLACK_CHANNEL              테스트 전용 채널 ID (운영 채널을 쓰지 마라)
  *   MINIMAX_API_KEY 또는 claude-accounts.json  모델 공급자
- *   GITHUB_TOKEN 또는 gh CLI 로그인       PR 생성 확인용
+ *   GITHUB_TOKEN 또는 git origin 접근     PR 생성 확인용(git ls-remote origin HEAD — gh auth status 는 제거, 사용자 지시 2026-12-08)
  *
  * 이 스크립트는 봇 프로세스를 대신 돌리지 않는다. 시나리오별로
  *   (a) 사전 조건을 실측하고
@@ -63,7 +63,8 @@ function haveProvider() {
 
 function haveGitHub() {
   if (process.env.GITHUB_TOKEN) return true;
-  const r = spawnSync('gh', ['auth', 'status'], { encoding: 'utf8', windowsHide: true });
+  // [NO-GH] 사용자 지시 2026-12-08: 종전엔 `gh auth status` 로 GitHub 인증을 확인했다. 이제 git 으로 origin 접근 가능 여부만 본다.
+  const r = spawnSync('git', ['ls-remote', 'origin', 'HEAD'], { encoding: 'utf8', windowsHide: true });
   return r.status === 0;
 }
 

@@ -760,10 +760,9 @@ function ensurePR(taskId, taskTitle, branch, base, baseDir = BASE_DIR) {
   delete ghEnv.GH_TOKEN;
   const gh = (args) => spawnSync('gh', args, { cwd: baseDir, encoding: 'utf8', windowsHide: true, env: ghEnv });
 
-  // 기존 PR 확인 (재실행/중복 방지)
-  const existing = gh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url', '--jq', '.[0].url']);
-  const existingUrl = (existing.stdout || '').trim();
-  if (existing.status === 0 && existingUrl.startsWith('http')) return existingUrl;
+  // [NO-GH] 사용자 지시 2026-12-08: 종전의 "기존 PR 확인"(`gh pr list --head <branch> --state open`)은 제거했다.
+  //   gh 는 `gh pr create` 만 쓴다. 이미 같은 브랜치의 PR 이 있으면 `gh pr create` 가 stderr 에
+  //   "a pull request for branch ... already exists:\n<URL>" 를 내므로 아래에서 그 URL 을 파싱해 재사용한다(조회 호출 없음).
 
   const title = `task(${taskId}): ${taskTitle.slice(0, 60)}`;
   const body = [
@@ -781,6 +780,9 @@ function ensurePR(taskId, taskTitle, branch, base, baseDir = BASE_DIR) {
     const url = (create.stdout || '').trim().split(/\s+/).filter(u => u.startsWith('http')).pop();
     if (url) return url;
   }
+  // 이미 열린 PR 이 있는 경우: create 가 실패하면서 기존 PR URL 을 stderr/stdout 에 낸다 → 그 URL 을 PR 로 쓴다.
+  const existingUrl = `${create.stderr || ''}\n${create.stdout || ''}`.match(/https?:\/\/\S+\/pull\/\d+/);
+  if (existingUrl) return existingUrl[0];
   console.error('[TaskManager] gh pr create 실패:', (create.stderr || create.stdout || '').trim().slice(0, 300));
   return buildCompareUrl(branch, base, baseDir); // 폴백: compare 링크 (수동 PR 생성 가능)
 }
@@ -793,27 +795,16 @@ function ensurePR(taskId, taskTitle, branch, base, baseDir = BASE_DIR) {
 //   '변경 파일이 확정된 = PR 생성 직전'이다.
 // selfBranch(= 지금 만들 브랜치)의 PR 은 제외한다(자기 자신과는 충돌 아님).
 // gh 실패/파싱 실패는 비치명 → 빈 배열(게이트 미적용). 데이터 안전 원칙상 '막지 못해도 진행'.
+//
+// [NO-GH] 사용자 지시 2026-12-08: 이 게이트의 종전 본문은 `gh pr list --state open --json number,headRefName,url,files
+//   --limit 100`(커밋 c4aa58a 참고)으로 열린 PR 의 변경 파일을 모아 겹침을 판정했다. 열린 PR 목록·파일은 git 으로 알 수 없어
+//   제거했다 — 항상 빈 배열(게이트 통과)을 돌려주고 [NO-GH] 를 로그한다.
+//   **안전성 약화**: 같은 파일을 대상으로 한 미머지 PR 이 있어도 새 PR 이 막히지 않으므로 나중에 충돌이 날 수 있다.
 function findBlockingPRs(root, changedFiles, selfBranch) {
+  void root; void selfBranch;
   if (!changedFiles || changedFiles.length === 0) return [];
-  const ghEnv = { ...process.env };
-  delete ghEnv.GITHUB_TOKEN; // ensurePR 과 동일: 봇 PAT 대신 gh 자체 로그인 사용
-  delete ghEnv.GH_TOKEN;
-  const r = spawnSync('gh', ['pr', 'list', '--state', 'open', '--json', 'number,headRefName,url,files', '--limit', '100'],
-    { cwd: root, encoding: 'utf8', windowsHide: true, env: ghEnv });
-  if (r.status !== 0) {
-    console.error('[TaskManager] findBlockingPRs: gh pr list 실패(게이트 미적용):', (r.stderr || '').trim().slice(0, 120));
-    return [];
-  }
-  let prs;
-  try { prs = JSON.parse(r.stdout || '[]'); } catch { return []; }
-  const changed = new Set(changedFiles); // repo-relative path 로 비교(양쪽 동일 기준)
-  const blocking = [];
-  for (const pr of (prs || [])) {
-    if (pr.headRefName === selfBranch) continue;
-    const overlap = (pr.files || []).map(f => f.path).filter(p => changed.has(p));
-    if (overlap.length) blocking.push({ number: pr.number, url: pr.url, branch: pr.headRefName, files: overlap });
-  }
-  return blocking;
+  console.error('[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (열린 PR 충돌 게이트 통과 처리)');
+  return [];
 }
 
 // ── Phase 3': 태스크 브랜치에 커밋·push → base 로 PR 생성 → 작업트리 복원 ────────

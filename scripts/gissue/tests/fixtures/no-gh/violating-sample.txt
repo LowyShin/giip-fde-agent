@@ -1,0 +1,14 @@
+# test-no-gh.ps1 의 "기대 FAIL" 픽스처 — 일부러 gh 조회를 넣은 가짜 스케줄러 코드(실행되지 않는다, .txt).
+# test-no-gh.ps1 은 이 파일을 .ps1 로 취급해 스캔하며, 위반이 검출되어야 정상이다.
+function Get-FakeOpenPrs($repo) {
+    Push-Location $repo
+    try {
+        $json = & gh pr list --state open --json number,title 2>$null
+        $view = gh pr view 12 --json files
+        gh pr checks 12
+    } finally { Pop-Location }
+}
+if (Get-Command gh -ErrorAction SilentlyContinue) { 'gh 있음' }
+# 아래 둘은 허용(pr create / pr merge) — 위반으로 세면 안 된다.
+gh pr create --base main --head feat/x --title t --body b
+gh pr merge 12 --auto --squash

@@ -1865,3 +1865,76 @@ function Test-ChecklistUnmetRepeat($Comments, $Items) {
     $curSig = (@($Items | Where-Object { $_.Verdict -eq 'UNMET' } | ForEach-Object { & $norm $_.Text } | Sort-Object) -join '|')
     return ([bool]$prevSig -and $prevSig -eq $curSig)
 }
+
+# ── PR #626 병합 시 이식 (2026-12-10): review-merged-presweep.ps1 이 호출하지만 main 의 이 lib 에
+#    정의가 없던 함수. PR #626 의 gissue-audit-lib.ps1 에서 그대로 가져왔다.
+# [NO-GH] git 만으로 얻는 "머지된 대응 증거"(양성 증거 전용). gh 대신 쓴다.
+#   각 로컬 레포(`slug:` 항목은 로컬 clone 이 없어 판정 불가 → 건너뜀)에서:
+#   (a) origin 기준 브랜치(origin/main→origin/master→origin/dev)의 커밋 메시지에 `giip <isn>` 흔적이 있다(squash/merge 모두).
+#   (b) origin 의 원격 브랜치 이름에 isn(숫자 경계)이 있고 그 끝이 기준 브랜치에 머지됐다
+#       (조상이거나, 브랜치가 바꾼 파일의 내용이 기준 브랜치와 동일 = squash 대응).
+#   **음성(증거 없음)은 "PR 없음"이 아니라 "판정 불가"다** — 호출부는 이 함수의 결과로 되돌림을 하지 않는다.
+#   fetch 실패·git 오류는 증거 없음으로 처리한다(fail-closed: 머지 단정을 하지 않는다).
+# 반환: @{ HasMerged=<bool>; Candidates=@(@{ number=0; slug=''; url=''; title; state='MERGED'; headRefName; how; repo; merged=$true }) }
+function Get-GitMergedEvidenceForIsn($isn, $repos) {
+    $cands = @()
+    $isnInt = 0
+    if (-not [int]::TryParse("$isn", [ref]$isnInt) -or $isnInt -le 0) { return @{ HasMerged = $false; Candidates = @() } }
+    foreach ($repo in @($repos)) {
+        $spec = "$repo"
+        if ($spec.Trim() -eq '' -or $spec -match '^slug:') { continue }
+        if (-not (Test-Path -LiteralPath $spec)) { continue }
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & git -C $spec fetch -q origin 2>$null | Out-Null   # 실패해도 기존 ref 로 양성 증거만 찾는다
+            $base = $null
+            foreach ($b in @('origin/main', 'origin/master', 'origin/dev')) {
+                & git -C $spec rev-parse -q --verify "$b^{commit}" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $base = $b; break }
+            }
+            if (-not $base) { continue }
+            # (a) 기준 브랜치 커밋 메시지의 `giip <isn>` 흔적 — 번호만의 `#N` 은 GitHub PR 번호와 충돌하므로 쓰지 않는다.
+            $re = "giip[[:space:]#:_-]*$isnInt([^0-9]|$)"
+            $logLines = @(& git -C $spec log $base -E -i "--grep=$re" -n 5 "--format=%H`t%s" 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                foreach ($ln in $logLines) {
+                    if (-not $ln) { continue }
+                    $p = "$ln" -split "`t", 2
+                    $cands += @{ number = 0; slug = ''; url = ''; title = "$($p[1])"; state = 'MERGED'; headRefName = ''; how = 'git-log'; repo = $spec; merged = $true; sha = "$($p[0])" }
+                }
+            }
+            # (b) 원격 브랜치 이름에 isn(숫자 경계) + 머지 판정
+            $refs = @(& git -C $spec for-each-ref '--format=%(refname:short)' refs/remotes/origin 2>$null)
+            foreach ($r in $refs) {
+                $name = "$r" -replace '^origin/', ''
+                if (-not $name -or $name -eq 'HEAD') { continue }
+                if ($name -notmatch "(?<!\d)$isnInt(?!\d)") { continue }
+                $merged = $false
+                & git -C $spec merge-base --is-ancestor $r $base 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    # 조상이어도 "새로 판 빈 브랜치(고유 작업 없음)"는 머지 증거가 아니다 — 기준과 갈라진 적이 있어야 한다.
+                    $tip = "$(& git -C $spec rev-parse $r 2>$null)".Trim()
+                    $baseTip = "$(& git -C $spec rev-parse $base 2>$null)".Trim()
+                    $mergeParents = @(& git -C $spec log --merges '--format=%P' $base 2>$null) | ForEach-Object { ("$_" -split ' ') | Select-Object -Skip 1 }
+                    if ($tip -and $tip -ne $baseTip -and ($mergeParents -contains $tip)) { $merged = $true }
+                }
+                if (-not $merged) {
+                    # squash 대응: 브랜치가 바꾼 파일들의 내용이 기준 브랜치와 같으면 머지된 것으로 본다.
+                    $mb = "$(& git -C $spec merge-base $base $r 2>$null)".Trim()
+                    if ($mb) {
+                        $files = @(& git -C $spec diff --name-only $mb $r 2>$null | Where-Object { $_ })
+                        if ($files.Count -gt 0) {
+                            & git -C $spec diff --quiet $base $r -- @($files) 2>$null
+                            if ($LASTEXITCODE -eq 0) { $merged = $true }
+                        }
+                    }
+                }
+                if ($merged) {
+                    $cands += @{ number = 0; slug = ''; url = ''; title = ''; state = 'MERGED'; headRefName = $name; how = 'git-branch'; repo = $spec; merged = $true }
+                }
+            }
+        } catch { } finally { $ErrorActionPreference = $prevEap }
+    }
+    return @{ HasMerged = (@($cands).Count -gt 0); Candidates = @($cands) }
+}

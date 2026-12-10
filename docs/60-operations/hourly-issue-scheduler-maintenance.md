@@ -23,8 +23,8 @@ CSN 마다 매시간 기동하는 **저장소 정비(REPO-MAINT) 세션**은 아
 
 | 단계 | 대상 판정 | 실제 조회 |
 |---|---|---|
-| [0] | 열린 PR 중 `mergeable == 'CONFLICTING'` | `gh pr list --repo <owner/repo> --state open --json number,mergeable,statusCheckRollup` |
-| [E] | 열린 PR 중 `statusCheckRollup` 에 `FAILURE` 체크가 있음 | 위와 동일(`conclusion`·`state` 두 필드를 모두 본다) |
+| [0] | 열린 PR 중 `mergeable == 'CONFLICTING'` | **(2026-12-08 제거)** 종전 `gh pr list --repo <owner/repo> --state open --json number,mergeable,statusCheckRollup` — 사용자 지시 2026-12-08 로 gh 제거, 이 포트는 항상 0건(`[NO-GH]`) |
+| [E] | 열린 PR 중 `statusCheckRollup` 에 `FAILURE` 체크가 있음 | **(2026-12-08 제거)** 위와 동일 — 정비 프롬프트의 [E] 단계도 수행하지 않는다 |
 | [F] | `git stash list` 중 메시지가 `auto-unblock ` 로 시작하는 항목 | 대상 저장소마다 `git stash list` |
 | [H] | 최근 2시간 내 코멘트가 있는 이슈 | `list-issues.js --csn <csn> --status ... --hours-back 2 --json` |
 
@@ -34,7 +34,7 @@ CSN 마다 매시간 기동하는 **저장소 정비(REPO-MAINT) 세션**은 아
 - 합계 0이면 `Start-Job` 블록 전체를 건너뛰고
   `[REPO-MAINT] CSN <csn> 정비 대상 0건 — 세션 기동 생략(스크립트 사전 체크)` 한 줄만 남긴다.
   **기록 파일·PR 은 만들지 않는다.**
-- 게이트 실행이 예외로 실패하면(gh 실행 불가 등) 그 사실을 출력하고 **종전대로 세션을 기동한다(fail-open)** —
+- 게이트 실행이 예외로 실패하면(git/node 실행 불가 등) 그 사실을 출력하고 **종전대로 세션을 기동한다(fail-open)** —
   조회 실패를 "대상 0건"으로 오인해 정비를 놓치는 쪽이 위험하므로, 판정을 못 하면 세션을 띄운다.
 - 프롬프트에도 같은 규칙이 들어 있다: 실제로 수정한 파일이 0건이면 work_history 기록 파일을 만들지
   말고 PR도 열지 말고 조용히 종료하라.
