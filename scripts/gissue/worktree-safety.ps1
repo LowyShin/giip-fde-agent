@@ -1561,7 +1561,7 @@ function Invoke-GissueWorktreeCleanupForRepo {
         }
         if ($mergedBranches.Count -eq 0 -and $merged.Ok -eq $false) {
             & $say "MANUAL-REVIEW(머지판정 조회 실패 — 자동삭제 대상 아님): $ePath (branch=$($e.Branch))"
-            $result.ManualReview += [pscustomobject]@{ Path = $ePath; Branch = $e.Branch; Reason = '머지 여부 조회 실패(git 판정) — 삭제 금지(fail-closed)' }
+            $result.ManualReview += [pscustomobject]@{ Path = $ePath; Branch = $e.Branch; Reason = '머지판정 조회 실패(git 머지 집합 조회 불가) — 삭제 금지(fail-closed)' }
             continue
         }
         if (-not $mergedBranches.Contains($e.Branch)) {
