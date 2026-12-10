@@ -1,0 +1,29 @@
+#!/bin/sh
+# giip 7881: gh 는 PR 생성과 머지만 허용한다. 조회는 git (scripts/gissue/lib/git-pr.mjs).
+# 설치: tools/gh-guard/install.sh · 해제: tools/gh-guard/install.sh --remove
+REAL=/usr/bin/gh.real
+words=""
+skip=""
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=""; continue; fi
+  case "$a" in -R|--repo) skip=1 ;; -*) ;; *) words="$words $a" ;; esac
+done
+set -f; set_words=$words
+first=$(echo $set_words | cut -d' ' -f1); second=$(echo $set_words | cut -d' ' -f2)
+allow=""
+case "$first" in
+  ""|auth|version|help) allow=plain ;;
+  pr) case "$second" in create|merge) allow=log ;; esac ;;
+  api) case " $* " in *" rate_limit "*) allow=plain ;; esac ;;
+esac
+if [ -z "$allow" ]; then
+  echo "[gh-guard] 거부: gh $first $second — gh 는 'pr create' 와 'pr merge' 만 허용됩니다. PR 조회는 'node /work/giip-fde-agent/scripts/gissue/lib/git-pr.mjs pr list|view|diff', 그 외는 git 을 쓰세요." >&2
+  exit 1
+fi
+"$REAL" "$@"
+rc=$?
+LOGGER=/work/giip-fde-agent/.agent/skills/github-api-usage-log/scripts/gh_usage_log.py
+if [ "$allow" = log ] && [ -f "$LOGGER" ]; then
+  python3 "$LOGGER" add --csn "${GIIP_CSN:-70418}" --route gh --op "pr $second (exit $rc) $(pwd)" >/dev/null 2>&1
+fi
+exit $rc

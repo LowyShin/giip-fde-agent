@@ -6,12 +6,31 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-08**
+**기준일 (as of): 2026-12-10**
 
 ---
 
+## 2026-12-10 — PR #626 병합 정합: 봇 gh 제거와 no-gh 스캐너를 main 에 합류
+- PR #626(스케줄러·봇 gh 제거)의 충돌을 해소했다. 스케줄러 파일은 main 의 최종 상태(전부 제거, giip 7862)를 유지하고, #626 의 신규분인 slack-bot·slack-bot-minimax 의 gh 조회 제거, lib/no-gh.ps1 스캐너와 test-no-gh.ps1, review-merged-presweep 가 호출하지만 main 에 정의가 없던 Get-GitMergedEvidenceForIsn 함수를 합류시켰다.
+
+## 2026-12-10 — 스케줄러·자동 실행의 시작 절차를 AI_MUST_READ에 신설 (사용자 지시)
+- 스케줄러 본문마다 필독 목록을 복제하던 방식을 버리고, 시작 필독 목록과 세션 만료 시 복구 원칙을 AI_MUST_READ §4 한 곳에 정본으로 뒀다. 각 스케줄러 본문은 이 절을 가리키는 참조만 둔다.
+- 세션 만료·로그인 불가로 끝내지 않고 rule 63대로 계정 정보 시트에서 찾아 입력해 복구를 시도한 뒤에만 차단을 보고한다는 원칙을 포함했다.
+
+## 2026-12-09 — 정보 업데이트 이슈는 등록 즉시 DONE (사용자 지시)
+- 단순 정보 업데이트(공지·정보 공유·인증 보고·Cc 게시물·경과 알림 등 대응이 필요 없는 기록성 건)는 상태 루트(PENDING→READY→IN_PROGRESS→REVIEW)를 태우지 않고 등록 즉시 DONE 으로 한다. register-issue.js 머리말에 규약을 명시하고(--status DONE), 러너 [B] 정제는 PENDING 으로 들어온 정보 업데이트 건을 승격 없이 DONE 으로 전이하게 했으며, 공통 절대 규칙에도 등록 측 규약을 넣었다. 운용 문서(hourly-issue-scheduler.md)에도 같은 규약을 적었다.
+- 이 규약을 `.agent/rules/64_info_update_immediate_done.md` 룰 파일로 신설해 명문화했다 (등록 측·무인 처리기 공통 정본).
+- 룰 63에 6항을 추가했다: 적용 문서·룰 파일을 여는 것이 작업의 첫 동작이며, 지적에 대한 대응은 인정에서 끝내지 않고 그 자리에서 룰 기록까지 마치는 것이 한 단위다 (rule 39 원칙 1의 운용 명문화).
+
+## 2026-12-08 — 스케줄러 gh 호출 전부 제거 (giip 7862 · 사용자 지시 "다지워")
+- 러너 코드와 프롬프트에서 gh 호출을 전수 제거했다(전수 검색 실행 지점 0건). 머지 스윕의 머지는 로컬 git squash 머지로, pr-attribution 은 gh 로만 가능했던 PR 코멘트·close·후보 조회를 기능을 빼는 것으로 정리했고(스윕 본 처리는 종전대로 비활성), 프롬프트의 CI 확인 지시는 로컬 재검증 + 커넥터 경로로 바꿨다.
+- 남은 gh 언급은 사용 이력 기록의 라벨과 역사 주석뿐이다.
+
 ## 2026-12-08
-- **스케줄러·봇 코드에서 gh CLI 를 전부 제거했다 — `gh pr create`/`gh pr merge` 두 가지만 남긴다 (사용자 지시 2026-12-08)** — GitHub API 한도 소진이 반복돼 스케줄러가 마비되는 일을 끊기 위해서다. ⇒ ① REVIEW/DONE 의 "PR 없음" 자동 되돌림·열린 PR 자동 머지·PR 귀속 코멘트/종료·정비 [0]/[E](PR 충돌·CI 수정)는 **수행하지 않고** `[NO-GH]` 로그만 남긴다(판정 불가 = 아무것도 하지 않음). ② 머지 판정은 git 만으로(머지 증거가 있을 때만 DONE 인정). ③ slack-bot 은 `gh pr create` 로 PR 을 만들고, 이미 있는 PR 이면 그 URL 을 쓰며, 실패하면 compare URL 을 안내한다 — 열린 PR 과의 파일 충돌 게이트는 통과 처리된다(안전성 약화). ⇒ **사람이 할 일**: PR 머지·CI 확인·충돌 해소는 PR 화면에서 직접 한다. → [스펙](./60-operations/hourly-issue-scheduler-runtime.md) §스케줄러 gh 제거 · 테스트 `scripts/gissue/tests/test-no-gh.ps1`
+- **gh→git 전환의 잔여 지점을 마저 바꿨다 — [E] 조회·PR 존재 확인·스윕 체크리스트 (giip 7862)** — 핵심 지점(머지판정·[0]·감사 diff)은 giip 7881로 먼저 들어갔고, 이 변경은 남은 지점을 채운다: 러너 프롬프트 [E]의 열린 PR 조회와 PR 존재 확인 게이트, 사실 재확인 지시를 git 우선으로 바꾸고, pr-gate-sweep·review-done-audit 체크리스트와 cleanup-worktrees 설명 문구를 맞췄다. 운용 복사본(lowyworkenv)에는 같은 전환이 전 지점에 반영됐다. → [러너](../scripts/gissue/run-gissue-claude.ps1)
+- **러너 공통 절대 규칙에 "PR은 파일 본체가 실제로 바뀔 때만"을 넣었다 — 이슈 1건당 기록 파일 1개+PR 1개를 기계적으로 만들던 구조 차단 (giip 7876)** — 단순 보고(Slack·메일 기록)를 레포 파일로 만들어 PR하는 낭비와, dashboard 같은 공용 파일을 건드려 충돌이 반복되는 문제를 사용자 지시(2026-12-08)로 규칙화했다. ⇒ 러너(`scripts/gissue/run-gissue-claude.ps1`) 공통 절대 규칙에 "PR은 대상 파일의 본체 내용이 실제로 바뀌는 변경에만 적용한다. 단순 보고는 GIIP 이슈 코멘트·본문으로만 남기고, 부기성 변경(변경 이력 행·상태 문구)만으로는 PR을 만들지 않는다"는 항목을 추가했다. 같은 항목을 lowyworkenv 운용 복사본의 prompt-templates-lib.ps1(공통 절대 규칙 5곳)에도 반영했다. → [러너](../scripts/gissue/run-gissue-claude.ps1)
+- **머지 목록 캐시 TTL을 50분에서 70분으로 늘렸다 — 실행 간격보다 짧아 매 회차 만료 상태로 시작하던 캐시를 살리기 위함이다 (giip 7862)** — GraphQL 소진 조사에서, 가장 비싼 조회(`gh pr list --state merged --limit 1000`, 레포별)를 줄이려고 만든 디스크 캐시의 TTL(50분)이 실행 간격(60분)보다 짧아 거의 히트하지 않는 것을 특정했다. ⇒ `scripts/gissue/lib/gh-cache.ps1`의 기본 TTL을 70분으로 바꾸고 헤더에 이유를 남겼다. 캐시는 성공 결과만 담고 머지 직후 무효화 경로가 있어 안전하다. 운용 복사본(lowyworkenv)에도 같은 변경을 반영했다. → [캐시](../scripts/gissue/lib/gh-cache.ps1)
+- **러너 프로세스 자신의 gh 호출도 사용 이력에 남기기 시작했다 — 기록 없는 최대 소비처를 합산에 넣기 위함이다 (giip 7862)** — GraphQL 한도 소진 조사에서, 기록된 호출(하루 80건)으로는 윈도당 3천 점대 소진이 설명되지 않고 본체는 기록이 없던 러너 계열로 특정됐다. ⇒ `scripts/gissue/lib/gh-usage-log.ps1`(정본 도구와 같은 JSONL 형식의 기록 헬퍼)을 신설하고, worktree-safety에 로더를 배선했다. 당초 기록 지점이던 머지판정 gh 호출은 giip 7881의 git 전환으로 사라져, 헬퍼는 이 파일에 남은 다른 gh 지점과 후속 배선을 위한 표준 기록 수단으로 남는다. 운용 복사본(lowyworkenv)에는 엔진용 기록 항목과 정본 도구 사본 동봉까지 반영했다. → [헬퍼](../scripts/gissue/lib/gh-usage-log.ps1)
 - **rule 62 §5의 정본 확인 경로를 gh CLI에서 로컬 git으로 바꿨다 — 룰 문구가 현행 운용과 반대로 남아 있었다 (giip 7880)** — §5는 "PR 상태와 체크의 정본 확인은 gh CLI"로 적고 있었으나, 현행 운용(사용자 지시 2026-12-07·2026-12-08)은 PR 상태·머지 여부는 로컬 git(fetch·log·merge-base)으로 확인하고, PR 생성은 커넥터로, gh는 git·커넥터로 안 되는 경우에만 최소로 쓰는 것이다. ⇒ §5를 현행 운용으로 개정하고(체크 상태는 커넥터, 403은 통합 토큰의 엔드포인트 제한으로 기록, 머지는 로컬 git이 기본), 스킬 `github-api-usage-log` §2의 gh 사용 전제 문구도 함께 맞췄다. → [rule 62](../.agent/rules/62_github_api_quota_discipline.md) · [스킬](../.agent/skills/github-api-usage-log/SKILL.md)
 - **GitHub API 사용 이력 기록을 러너 지시문에 넣었다 — 엔진이 API를 써도 기록이 남지 않던 자리 (giip 7871)** — 사용 이력 기록 표준(스킬 `github-api-usage-log`, PR #616)은 도구와 스킬만 있고, 정작 API를 가장 많이 쓰는 gissue 처리 엔진의 지시문에는 기록 절차가 없었다. ⇒ 러너(`scripts/gissue/run-gissue-claude.ps1`)의 공통 절대 규칙에 "GitHub API(gh·커넥터·직접 호출)를 쓰면 직후에 `gh_usage_log.py add --csn {CSN} --issue <isn> --route <gh|connector|api>` 로 1건 기록하고, gh를 쓴 경우 그 시점 한도 사용량을 이슈 코멘트에도 숫자로 남긴다"는 절차를 추가하고, 스케줄러 사양서 §14 연결 문서에도 같은 표준을 가리키게 했다. → [러너](../scripts/gissue/run-gissue-claude.ps1) · [사양서 §14](./60-operations/hourly-issue-scheduler.md) · [스킬](../.agent/skills/github-api-usage-log/SKILL.md)
 - **gair "필수" 판정에 토큰 provisioning 을 함께 보게 했다 — 계정 파일에 없는 CSN 의 이슈가 2주간 조용히 100% 실패했다 (giip 7778)** — dp01 `:07` 러너가 다른 CSN 의 이슈 하나를 21:07·22:07 두 회차 연속 회수하지 못한 원인 조사에서, 루트 원인은 **gair 허용목록(`GISSUE_GAIR_CSNS='*'`)과 이 호스트의 gair 토큰 등록 상태가 어긋나 있었다** 는 것이었다. 계정 파일(`slack-bot/.secrets/giip-accounts.json`)에 없는 CSN 은 gair 호출 토큰(SK) 을 확보할 수 없는데도 2026-11-24 gair 허용목록 `*` 확대로부터 'gair 단일 경로(giip #6229)' 대상이 되어, **내부 잡 기동 단계에서 100% 실패**했다(라이브 로그 `AK 파생 실패` 누적 25534건 — 실패는 러너 stdout 에만 남아 이슈에 아무 코멘트도 안 붙었다). ⇒ `scripts/gissue/lib/gair-sk.ps1` 에 `Test-GissueGairCsnProvisioned` 를 신설하고, 러너(이슈 경로·저장소 정비 경로)와 게이트 판정(`gissue-audit-lib.ps1`)의 gair 필수 판정을 **허용 목록 AND 토큰 provisioning** 조건으로 바꿨다. **토큰 자리가 아예 없는 CSN** 은 'gair 를 쓸 수 없는 호스트' 로 판정해 종전 MiniMax → Claude 경로로 진행하고(2026-11-24 이전에 정상 동작하던 그 경로), **항목은 있는데 토큰이 깨진** 상태는 giip #6229 대로 오류로 종료한다(변경 없음). → [§5-1-1 (2) 'gair 필수 여부'](./60-operations/hourly-issue-scheduler-maintenance.md) · 구현 `scripts/gissue/lib/gair-sk.ps1` · 회귀 테스트 `scripts/gissue/tests/test-gair-gate.ps1`(B9/B10/E1~E6)

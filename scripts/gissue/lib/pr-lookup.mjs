@@ -25,13 +25,19 @@
  * ⚠️ 재필터를 빼면 "PR 없는 이슈도 PR 있음"으로 뒤집혀 게이트가 무력화된다. 회귀 테스트는
  *    `scripts/gissue/tests/test-pr-lookup.mjs` (양방향: 있는 PR 은 찾고, 없는 PR 은 못 찾는다).
  */
+import { answer } from './git-pr.mjs';
 import { spawnSync } from 'node:child_process';
 
 /** PR 상태 등급(정본). 0=가장 우선. */
 const STATE_RANK = { MERGED: 0, OPEN: 1, CLOSED: 2 };
 
-/** [NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 조회 불가 사유 문구(정본 로그 문구와 같은 접두). */
-export const NO_GH_ERR = '[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음';
+/** gh 호출 시 봇 PAT 이 아니라 gh 자체 로그인(SHINSEMA 조직 권한)을 쓰도록 토큰 env 를 제거한다. */
+function ghEnv() {
+  const env = { ...process.env };
+  delete env.GITHUB_TOKEN;
+  delete env.GH_TOKEN;
+  return env;
+}
 
 /**
  * repoSpec 을 gh 호출 방식으로 해석한다 (giip #2504).
@@ -75,12 +81,11 @@ function execGh(args, cwd) {
       return { ok: false, rows: [], err: (e && e.message ? e.message : String(e)).slice(0, 160) };
     }
   }
-  // [NO-GH] 사용자 지시 2026-12-08: 종전엔 여기서 `spawnSync('gh', args, { cwd, env: <GITHUB_TOKEN/GH_TOKEN 제거> })` 로
-  //   실제 gh 를 실행하고 stdout JSON 을 행 배열로 정규화했다(커밋 c4aa58a 참고). 제거 — 주입기가 없으면(=프로덕션) 항상
-  //   "조회 불가"(ok:false)를 돌려준다. 호출부는 ok:false 를 "PR 없음"이 아니라 "판정 불가"로 다뤄야 한다.
-  //   (cwd 인자는 주입 계약 호환용이라 남긴다.)
-  void cwd;
-  return { ok: false, rows: [], err: NO_GH_ERR };
+  // giip 7881: gh 를 부르지 않고 git 으로 답한다(조직 검색·api 는 답할 수 없어 ok:false).
+  try {
+    const rows = answer(args, cwd || process.cwd());
+    return { ok: true, rows: Array.isArray(rows) ? rows : [rows] };
+  } catch (e) { return { ok: false, rows: [], err: String(e.message || e).slice(0, 160) }; }
 }
 
 function runGh(repoSpec, args) {

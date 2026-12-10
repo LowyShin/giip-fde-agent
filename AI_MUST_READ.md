@@ -35,3 +35,11 @@
 5. 의뢰 결과물은 **문서면 `docs/` 하위, 소스면 GitHub Actions 로 배포되는 위치**에 둡니다(작성 전 `.github/workflows/` 확인, 보고에 경로·워크플로명 기재)([`56_deliverable_placement_docs_vs_deployable_source.md`](.agent/rules/56_deliverable_placement_docs_vs_deployable_source.md)).
 6. 엔진 호출은 스크립트 우선·델타 패키지·effort medium 고정·usage 기록을 지킨다([`.agent/rules/58_engine_call_minimization.md`](.agent/rules/58_engine_call_minimization.md) 참고).
 7. 나머지 규칙은 [`GEMINI.md`](GEMINI.md) 의 규칙 목록과 `.agent/rules/` 를 따릅니다.
+
+## 4. 스케줄러·자동 실행의 시작 절차
+
+스케줄러·크론·자동 감시처럼 사람이 지켜보지 않는 상태에서 도는 실행은, 각 작업 본문에 필독 목록을 복제하지 않습니다. 시작 절차의 정본은 이 절입니다.
+
+1. 작업을 시작하기 전에 이 문서와 다음 룰 파일을 실제로 열어 읽습니다: `00_core_principles.md`, `28_response_report_rule.md`, `39_conduct_toward_customers.md`, `42_completion_by_execution_evidence.md`, `43_delegation_safety_block.md`, `55_information_lookup_order_and_feedback.md`, `59_documentation_sync_with_work.md`, `63_no_account_registry_access.md`. 파일 이름만 아는 것은 읽은 것이 아닙니다 (rule 63 5항·6항).
+2. 보고에는 실제로 읽은 파일을 명시합니다. 적용한 게 없으면 없다고 적습니다.
+3. 로그인 필수 조건: 세션 만료·로그인 불가에 부딪히면 실패로 보고하고 끝내지 않습니다. ① SK는 자동 탐색하며 사용자에게 되묻지 않습니다. ② 계정 정보는 rule 63대로 계정 정보 시트에서 찾아 입력합니다. ③ 다른 서비스용으로 저장된 계정을 엉뚱한 로그인에 제출하지 않습니다. ④ 복구를 시도한 뒤에도 남는 차단만 보고합니다.

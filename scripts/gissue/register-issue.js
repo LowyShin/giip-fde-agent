@@ -13,6 +13,11 @@
  * 상태: 항상 PENDING 으로 등록한다(유실 방지). 무인 처리기(run-gissue-claude 의 refine [B])가
  *       다음 스케줄에 작업지시서로 정제(READY 승격)한다. → 봇의 create-first-PENDING 과 동일 취지.
  *
+ * 예외 — 정보 업데이트는 등록 즉시 DONE (사용자 지시 2026-12-09): 단순 정보 업데이트(공지·정보
+ *       공유·인증 보고·Cc 게시물·경과 알림 등 대응이 필요 없는 기록성 건)는 상태 루트를 태우지
+ *       말고 `--status DONE` 으로 등록한다. 처리 스텝이 의미 없고 전이마다 알람만 쌓이기 때문이다.
+ *       실제 작업이 필요한 건만 기본값(PENDING)으로 등록해 통상 루트를 탄다.
+ *
  * 사용법:
  *   node register-issue.js --title "<제목>" --content-file <경로> [--csn 47]
  *   node register-issue.js --title-file <경로> --content-file <경로> [--csn 47]   # [giip 6620] 따옴표가 든 제목

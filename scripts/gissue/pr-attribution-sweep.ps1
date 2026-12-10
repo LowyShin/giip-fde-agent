@@ -95,27 +95,6 @@ function Write-AttrLog($msg) {
     Write-Output "[$ts] [pr-attribution] $msg"
 }
 
-# ── 대상 머지 PR 수집 ────────────────────────────────────────────────────
-# -PrNumber 가 주어지면 그 PR 만(과거 사고 재현/회귀 확인). 아니면 최근 $SinceHours 내 머지분 전부.
-function Get-TargetMergedPrs($repo, $slug) {
-    # [NO-GH] 사용자 지시 2026-12-08: 종전 본문은 `gh pr view <n> --json ...`(-PrNumber 지정) 또는 `gh pr list --state merged
-    #   --json ... --limit $Limit`(최근 $SinceHours 시간 머지분)로 대상 머지 PR(번호/파일/mergeCommit)을 얻었다(커밋 c4aa58a 참고).
-    #   PR 목록·파일 조회는 git 으로 대체할 수 없어 제거 — 빈 목록 = 처리 대상 없음(쓰기 0건).
-    Write-AttrLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (대상 머지 PR 조회)"
-    return @()
-}
-
-# ── GitHub PR 코멘트 등록 ────────────────────────────────────────────────
-function Add-PrComment($repo, $slug, $prNumber, $body, $label) {
-    if ($DryRun) {
-        Write-AttrLog "[DRYRUN] PR #$prNumber 에 귀속 코멘트 등록 예정 ($label). 본문 미리보기:"
-        foreach ($l in ($body -split "`r?`n")) { Write-Output "          | $l" }
-        return
-    }
-    # [NO-GH] 사용자 지시 2026-12-08: 종전엔 `gh pr comment <n> --body-file` 로 GitHub PR 에 코멘트를 달았다 — 제거(코멘트 쓰기 안 함).
-    Write-AttrLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (PR #$prNumber 귀속 코멘트 등록 생략, $label)"
-}
-
 # ── giip 이슈 코멘트 등록(pr-gate-sweep.ps1 과 동일 경로 재사용) ─────────
 function Add-GiipIssueNote($isn, $body, $label) {
     if ($DryRun) {
@@ -153,155 +132,11 @@ function Add-GiipIssueNote($isn, $body, $label) {
     } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 }
 
-# ── 고아 PR close (원격 브랜치는 절대 삭제하지 않는다) ───────────────────
-function Close-OrphanPr($repo, $slug, $prNumber) {
-    if ($DryRun) { Write-AttrLog "[DRYRUN] PR #$prNumber close 예정(실질 no-op — 원격 브랜치는 삭제하지 않음)."; return }
-    # [NO-GH] 사용자 지시 2026-12-08: 종전엔 `gh pr close <n>`(--delete-branch 없음 — 원격 브랜치 보존)으로 고아 PR 을 닫았다 — 제거(PR 종료 안 함).
-    Write-AttrLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (PR #$prNumber close 생략)"
-}
-
 # ── 본 처리 ─────────────────────────────────────────────────────────────
-# [NO-GH] 사용자 지시 2026-12-08: 이 스윕은 머지 PR 목록(gh pr list/view)에서 출발해 PR 코멘트·종료(gh)로 끝난다 —
-#   PR 목록·코멘트·종료는 git 으로 대체할 수 없으므로 진입 즉시 로그만 남기고 종료한다(쓰기 0건).
-if (-not (Test-GissuePrJudgementAvailable)) {
-    Write-AttrLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (pr-attribution-sweep 전체)"
-    return
-}
-$repos = Get-NestedRepoPaths $Workdir
-Write-AttrLog "시작: Workdir=$Workdir, repos=$(@($repos | ForEach-Object { Split-Path -Leaf $_ }) -join ',')$(if($DryRun){' [DRYRUN — 코멘트/close 없음]'}else{' [LIVE]'})"
+# giip 7881: 이 스윕의 결과물(PR 코멘트·PR close)은 git 으로 할 수 없고 gh 는 pr create/merge 만 허용된다.
+Write-AttrLog '비활성: PR 코멘트·close 는 허용되지 않습니다(giip 7881).'
+return
 
-$totalSweepers = 0; $totalAttrib = 0; $totalClosed = 0; $totalKept = 0; $totalSkipNoIntersect = 0; $totalWarn = 0
-
-foreach ($repo in $repos) {
-    # [giip #2504] 체크아웃 없는 `slug:OWNER/REPO` 항목은 로컬 git(no-op 판정·Push-Location)이 필요한
-    # 이 스윕에서 처리할 수 없다 — 건너뛴다(이전엔 Push-Location 'slug:...' 로 매번 예외).
-    if ("$repo" -match '^slug:') { Write-AttrLog "SKIP $repo — 로컬 체크아웃 없음"; continue }
-    $originUrl = (git -C $repo remote get-url origin 2>$null)
-    $slug = $null
-    if ($originUrl -and "$originUrl" -match 'github\.com[:/]([^/]+/[^/]+?)(?:\.git)?\s*$') { $slug = $Matches[1] }
-
-    $merged = Get-TargetMergedPrs $repo $slug
-    if (@($merged).Count -eq 0) { continue }
-    Write-AttrLog "레포 $(Split-Path -Leaf $repo) ($slug): 대상 머지 PR $(@($merged).Count) 건."
-
-    $candidates = Get-CandidatePrs $repo $slug 0
-    Write-AttrLog "  후보 PR(open + closed-unmerged) $(@($candidates).Count) 건: $(@($candidates | ForEach-Object { "#$($_.number)($($_.state))" }) -join ' ')"
-
-    foreach ($pr in $merged) {
-        $totalSweepers++
-        $prNum = [int]$pr.number
-        $sweeperPaths = @(@($pr.files) | ForEach-Object { $_.path })
-        $isn = Resolve-PrOwnerIsn $pr.headRefName $pr.title $pr.body
-        $mergeHash = if ($pr.mergeCommit -and $pr.mergeCommit.oid) { $pr.mergeCommit.oid } else { '(불명)' }
-        Write-AttrLog "  PR #${prNum} '$($pr.title)' 브랜치=$($pr.headRefName) 소관isn=$(if($isn -gt 0){$isn}else{'(해석불가)'}) 파일 $(@($sweeperPaths).Count) 건."
-
-        # 소관 isn 은 브랜치/제목에서만 뽑는다(본문은 "관련 이슈 인용" 오탐 때문에 쓰지 않는다 —
-        # pr-attribution-lib.ps1 의 Resolve-PrOwnerIsn 주석, PR #725 실측 사례).
-        if ($isn -le 0) { $totalWarn++; Write-AttrLog "    SKIP: 소관 isn 을 브랜치/제목에서 해석하지 못함 → 범위 판정 불가(안전 폴백, 아무 것도 하지 않음)."; continue }
-
-        # ── 1차 필터(LLM 호출 전): 다른 PR 이 동시에 건드리는 파일이 하나도 없으면 귀속 안내 자체가
-        #    불필요하다. 여기서 걸러 LLM 판정 비용과 오탐 기회를 함께 없앤다.
-        $intersect = @()
-        foreach ($p in $sweeperPaths) {
-            $owners = @($candidates | Where-Object { $_.paths -contains $p })
-            if (@($owners).Count -gt 0) { $intersect += $p }
-        }
-        if (@($intersect).Count -eq 0) {
-            $totalSkipNoIntersect++
-            Write-AttrLog "    감지 없음: 이 PR 의 파일을 동시에 건드리는 다른 PR 이 없음(LLM 판정 생략)."
-            continue
-        }
-        Write-AttrLog "    다른 PR 과 겹치는 파일 $(@($intersect).Count) 건: $(@($intersect) -join ', ') → 범위 판정 진행."
-
-        # ── 2차: scope-gate 와 동일한 입력(이슈 content + 코멘트 이력 + PR 파일목록)으로 파일 단위 판정 ──
-        $issueDetail = Get-IssueDetail $isn $ApiKey $ApiBaseUrl
-        if (-not $issueDetail) { $totalWarn++; Write-AttrLog "    SKIP: giip #$isn 이슈 상세 조회 실패 → 범위 판정 불가(안전 폴백)."; continue }
-        $comments = Get-IssueComments $isn $ApiKey $ApiBaseUrl
-        $commentsText = ConvertTo-CommentsText $comments
-        $prDiff = Get-PrDiffSummary $repo $prNum $slug        # ← scope-gate 가 쓰는 바로 그 수집기
-        $allFilesText = if ($prDiff -and $prDiff.files) { $prDiff.files } else { (@($sweeperPaths) -join "`n") }
-
-        # LLM 판정은 결정적이지 않다(실측: 같은 입력의 PR #740 판정이 3회 중 1회 IN_SCOPE 로 뒤집혔다).
-        # 프롬프트가 "확신 없으면 IN_SCOPE" 로 편향돼 있어 뒤집힘은 항상 "놓치는" 쪽으로 일어난다 —
-        # 놓치면 이 사고(원 PR 이 영구 충돌로 방치)가 그대로 재발하므로, 1차가 전부 IN_SCOPE 일 때만
-        # 한 번 더 묻고 **둘 중 하나라도 OUT_OF_SCOPE 면 채택**한다.
-        #   - 재질의는 "아무 것도 감지 안 됨" 인 경우에만 일어나므로 감지 케이스의 비용은 그대로다.
-        #   - 오탐이 늘지 않는 근거: 이 판정에 도달한 파일은 이미 "다른 이슈 소관의 PR 이 동시에
-        #     건드리는 파일" 이라는 구조적 근거를 통과했고, OUT_OF_SCOPE 의 결과는 **코멘트뿐**이다
-        #     (close 는 이 판정이 아니라 결정적인 no-op 판정만으로 결정된다).
-        #   - 실측(2026-09-14): 정상 PR #745/#730 은 2회 재질의에도 전부 IN_SCOPE 로 안정적이었다.
-        $maxJudgeAttempts = 2
-        $verdicts = $null
-        $outPaths = @()
-        for ($attempt = 1; $attempt -le $maxJudgeAttempts; $attempt++) {
-            $judge = Invoke-FileScopeJudge $isn $issueDetail.title $issueDetail.content $commentsText $prNum $pr.title $allFilesText $intersect
-            if (-not $judge.ok) {
-                Write-AttrLog "    판정 호출 실패/차단(attempt=$attempt/$maxJudgeAttempts, exit=$($judge.exit))."
-                continue
-            }
-            Write-AttrLog "    판정 응답(attempt $attempt/$maxJudgeAttempts):"
-            foreach ($l in ($judge.text -split "`r?`n")) { if ("$l".Trim()) { Write-Output "          | $l" } }
-            $thisVerdicts = Parse-FileScopeVerdicts $judge.text $intersect
-            $thisOut = @($intersect | Where-Object { $thisVerdicts[$_].verdict -eq 'OUT_OF_SCOPE' })
-            if (@($thisOut).Count -gt 0) { $verdicts = $thisVerdicts; $outPaths = $thisOut; break }
-            if (-not $verdicts) { $verdicts = $thisVerdicts }
-        }
-        if (-not $verdicts) { $totalWarn++; Write-AttrLog "    SKIP: 파일 범위 판정 호출이 전 회차 실패/차단 → 안전 폴백, 아무 것도 하지 않음."; continue }
-        if (@($outPaths).Count -eq 0) {
-            Write-AttrLog "    감지 없음: 겹치는 파일이 전부 giip #$isn 의 작업 범위 내(IN_SCOPE)로 판정됨($maxJudgeAttempts 회 확인) → 귀속 안내 불필요."
-            continue
-        }
-
-        # ── 3차: 범위 밖 파일별로 원 PR 을 지목하고 상호 참조 코멘트 구성 ──
-        $sweeper = @{ number = $prNum; title = $pr.title; url = $pr.url; isn = $isn; mergeCommit = $mergeHash }
-        $byOwner = @{}
-        foreach ($p in $outPaths) {
-            foreach ($cand in @($candidates | Where-Object { $_.paths -contains $p })) {
-                $key = [string]$cand.number
-                if (-not $byOwner.ContainsKey($key)) { $byOwner[$key] = @{ pr = $cand; items = @() } }
-                $byOwner[$key].items += @{
-                    path      = $p
-                    ownerPr   = $cand
-                    ownerIsn  = (Resolve-PrOwnerIsn $cand.headRefName $cand.title $null)
-                    rationale = $verdicts[$p].rationale
-                }
-            }
-        }
-
-        foreach ($key in $byOwner.Keys) {
-            $ownerPr = $byOwner[$key].pr
-            $items = $byOwner[$key].items
-            $ownerIsn = (Resolve-PrOwnerIsn $ownerPr.headRefName $ownerPr.title $null)
-            Write-AttrLog "    ▶ 귀속 감지: PR #$prNum (giip #$isn) 이 담은 $(@($items | ForEach-Object { $_.path }) -join ', ') → 원 PR #$($ownerPr.number) ($($ownerPr.state), 브랜치 $($ownerPr.headRefName), 원 이슈 giip #$(if($ownerIsn -gt 0){$ownerIsn}else{'?'}))"
-            $totalAttrib++
-
-            if (Test-PrAlreadyAttributed $repo $slug $prNum $ownerPr.number) {
-                Write-AttrLog "      SKIP: PR #$prNum 에 이미 #$($ownerPr.number) 를 지목한 귀속 코멘트가 있음(중복 방지)."
-                continue
-            }
-
-            # 2순위: 원 PR 브랜치의 실질 no-op 판정
-            $noop = Test-BranchNoOpAgainstBase $repo 'origin/main' "origin/$($ownerPr.headRefName)"
-            if ($noop.error) { Write-AttrLog "      no-op 판정: 실패($($noop.error)) → close 하지 않음." }
-            elseif ($noop.noop) { Write-AttrLog "      no-op 판정: 실질 변경 없음(주석/공백 제외) → close 대상." }
-            else { Write-AttrLog "      no-op 판정: 실질 변경 $(@($noop.substantive).Count) 줄 남아 있음 → close 하지 않고 '충돌 해소 필요' 로 표시만." }
-
-            Add-PrComment $repo $slug $prNum (New-SweeperPrNote $sweeper $items) "쓸어담은 PR 쪽"
-            Add-PrComment $repo $slug $ownerPr.number (New-OwnerPrNote $sweeper $items $noop) "원 PR 쪽"
-            if ($ownerIsn -gt 0) {
-                Add-GiipIssueNote $ownerIsn (New-OwnerIssueNote $sweeper $ownerPr.number $ownerPr.url $items $noop) "원 이슈"
-            } else {
-                Write-AttrLog "      원 PR #$($ownerPr.number) 의 소관 isn 을 해석하지 못해 이슈 코멘트는 생략(PR 코멘트만 등록)."
-            }
-
-            if ((-not $noop.error) -and $noop.noop -and $ownerPr.state -eq 'OPEN') {
-                Close-OrphanPr $repo $slug $ownerPr.number
-                $totalClosed++
-            } else {
-                $totalKept++
-            }
-        }
-    }
-}
-
-Write-AttrLog "완료: 검사한 머지 PR $totalSweepers, 겹침없어 생략 $totalSkipNoIntersect, 귀속 감지 $totalAttrib, 고아 close $totalClosed, close 보류(실질 변경 잔존/판정실패/이미 닫힘) $totalKept, 안전 폴백 경고 $totalWarn.$(if($DryRun){' [DRYRUN — 실제 변경 없음]'})"
+# giip 7862 (사용자 지시 2026-12-08): 스케줄러의 gh 호출을 전부 제거했다.
+#   PR 코멘트·close·머지 PR 수집은 git 으로 대체할 수 없어 기능을 뺐다 — 귀속 안내는
+#   커넥터 경로(감독 측)가 맡는다. 종전 함수 본문과 도달 불가한 본 처리는 삭제했다.

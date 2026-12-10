@@ -41,11 +41,6 @@ if (-not (Test-Path function:\Invoke-GissueBoundedProcess)) {
     $gissueBoundedLib = Join-Path $PSScriptRoot 'lib/bounded-process.ps1'
     if (Test-Path -LiteralPath $gissueBoundedLib) { . $gissueBoundedLib }
 }
-# [NO-GH] 사용자 지시 2026-12-08: gh 제거 후 공통 로그 규약(lib/no-gh.ps1).
-if (-not (Test-Path function:\Write-NoGhLog)) {
-    $gissueNoGhLib = Join-Path $PSScriptRoot 'lib/no-gh.ps1'
-    if (Test-Path -LiteralPath $gissueNoGhLib) { . $gissueNoGhLib }
-}
 
 # workdir 자신 + 바로 아래 nested git 레포(디렉터리에 .git 존재) 경로 목록.
 # 다른 워커가 만든 임시 체크아웃/워크트리(예: giipv3-isn1026)가 같은 origin 을 공유하면
@@ -168,91 +163,30 @@ function Test-ValidPrNumber($number) {
 #   Get-IssuePrInfo 에만 PS 5.1 빈배열 함정이 남아 giip #2504 사고가 났다. 조회/파싱 경로를 하나로
 #   합쳐 세 판정기가 같은 입력을 같은 방식으로 받게 한다.
 # 실패(레포 없음/gh 비정상 종료/파싱 실패)는 전부 빈 목록이다 — 예외를 밖으로 던지지 않는다.
-#
-# [NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 함수는 더 이상 gh 를 실행하지 않는다.
-#   종전 본문: `& gh @ghArgs [--repo <slug>]`(로컬 경로면 Push-Location 후 실행) → ConvertFrom-GhJsonRows.
-#   (git 근거: 제거 전 본문은 커밋 c4aa58a 의 같은 파일 참고.) 함수명·시그니처는 호출부(Get-LegacyIssuePrCandidates,
-#   Get-ValidatedPrLinks, Get-IssuePrInfo, review-merged-presweep.ps1)가 그대로 쓰므로 유지하고, 항상 "조회 불가 = 빈 목록"을
-#   돌려준다. **빈 목록을 "PR 없음"으로 해석해 쓰기(되돌림 등)를 하는 호출부는 없어야 한다** — 그런 호출부는
-#   Test-GissuePrJudgementAvailable 로 먼저 막는다(진입 시 [NO-GH] 로그 후 종료).
 function Invoke-GhPrQuery($repoSpec, $ghArgs) {
-    if (Test-Path function:\Write-NoGhLog) { Write-NoGhLog 'PR 조회(Invoke-GhPrQuery)' }
-    return @()
-}
-
-# [NO-GH] PR 존재/상태를 GitHub 에 물어서 판정하는 경로가 있는가 — gh 제거 후 항상 $false.
-#   $false 인 동안 호출부는 "PR 없음"을 근거로 한 쓰기(REVIEW/DONE→READY 되돌림, "PR 없음" 코멘트 등)를 하지 않는다.
-function Test-GissuePrJudgementAvailable { return $false }
-
-# [NO-GH] git 만으로 얻는 "머지된 대응 증거"(양성 증거 전용). gh 대신 쓴다.
-#   각 로컬 레포(`slug:` 항목은 로컬 clone 이 없어 판정 불가 → 건너뜀)에서:
-#   (a) origin 기준 브랜치(origin/main→origin/master→origin/dev)의 커밋 메시지에 `giip <isn>` 흔적이 있다(squash/merge 모두).
-#   (b) origin 의 원격 브랜치 이름에 isn(숫자 경계)이 있고 그 끝이 기준 브랜치에 머지됐다
-#       (조상이거나, 브랜치가 바꾼 파일의 내용이 기준 브랜치와 동일 = squash 대응).
-#   **음성(증거 없음)은 "PR 없음"이 아니라 "판정 불가"다** — 호출부는 이 함수의 결과로 되돌림을 하지 않는다.
-#   fetch 실패·git 오류는 증거 없음으로 처리한다(fail-closed: 머지 단정을 하지 않는다).
-# 반환: @{ HasMerged=<bool>; Candidates=@(@{ number=0; slug=''; url=''; title; state='MERGED'; headRefName; how; repo; merged=$true }) }
-function Get-GitMergedEvidenceForIsn($isn, $repos) {
-    $cands = @()
-    $isnInt = 0
-    if (-not [int]::TryParse("$isn", [ref]$isnInt) -or $isnInt -le 0) { return @{ HasMerged = $false; Candidates = @() } }
-    foreach ($repo in @($repos)) {
-        $spec = "$repo"
-        if ($spec.Trim() -eq '' -or $spec -match '^slug:') { continue }
-        if (-not (Test-Path -LiteralPath $spec)) { continue }
-        $prevEap = $ErrorActionPreference
+    $spec = "$repoSpec"
+    if ($spec.Trim() -eq '') { return @() }   # 빈 스펙은 조회 불가(Test-Path 가 빈 문자열에 예외를 낸다)
+    if ($spec -match '^slug:(.+)$') {
+        # 로컬 clone 이 없는 레포: --repo 로 직접 조회한다(cwd 무관).
+        $slug = $Matches[1].Trim()
         try {
-            $ErrorActionPreference = 'Continue'
-            & git -C $spec fetch -q origin 2>$null | Out-Null   # 실패해도 기존 ref 로 양성 증거만 찾는다
-            $base = $null
-            foreach ($b in @('origin/main', 'origin/master', 'origin/dev')) {
-                & git -C $spec rev-parse -q --verify "$b^{commit}" 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) { $base = $b; break }
-            }
-            if (-not $base) { continue }
-            # (a) 기준 브랜치 커밋 메시지의 `giip <isn>` 흔적 — 번호만의 `#N` 은 GitHub PR 번호와 충돌하므로 쓰지 않는다.
-            $re = "giip[[:space:]#:_-]*$isnInt([^0-9]|$)"
-            $logLines = @(& git -C $spec log $base -E -i "--grep=$re" -n 5 "--format=%H`t%s" 2>$null)
-            if ($LASTEXITCODE -eq 0) {
-                foreach ($ln in $logLines) {
-                    if (-not $ln) { continue }
-                    $p = "$ln" -split "`t", 2
-                    $cands += @{ number = 0; slug = ''; url = ''; title = "$($p[1])"; state = 'MERGED'; headRefName = ''; how = 'git-log'; repo = $spec; merged = $true; sha = "$($p[0])" }
-                }
-            }
-            # (b) 원격 브랜치 이름에 isn(숫자 경계) + 머지 판정
-            $refs = @(& git -C $spec for-each-ref '--format=%(refname:short)' refs/remotes/origin 2>$null)
-            foreach ($r in $refs) {
-                $name = "$r" -replace '^origin/', ''
-                if (-not $name -or $name -eq 'HEAD') { continue }
-                if ($name -notmatch "(?<!\d)$isnInt(?!\d)") { continue }
-                $merged = $false
-                & git -C $spec merge-base --is-ancestor $r $base 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) {
-                    # 조상이어도 "새로 판 빈 브랜치(고유 작업 없음)"는 머지 증거가 아니다 — 기준과 갈라진 적이 있어야 한다.
-                    $tip = "$(& git -C $spec rev-parse $r 2>$null)".Trim()
-                    $baseTip = "$(& git -C $spec rev-parse $base 2>$null)".Trim()
-                    $mergeParents = @(& git -C $spec log --merges '--format=%P' $base 2>$null) | ForEach-Object { ("$_" -split ' ') | Select-Object -Skip 1 }
-                    if ($tip -and $tip -ne $baseTip -and ($mergeParents -contains $tip)) { $merged = $true }
-                }
-                if (-not $merged) {
-                    # squash 대응: 브랜치가 바꾼 파일들의 내용이 기준 브랜치와 같으면 머지된 것으로 본다.
-                    $mb = "$(& git -C $spec merge-base $base $r 2>$null)".Trim()
-                    if ($mb) {
-                        $files = @(& git -C $spec diff --name-only $mb $r 2>$null | Where-Object { $_ })
-                        if ($files.Count -gt 0) {
-                            & git -C $spec diff --quiet $base $r -- @($files) 2>$null
-                            if ($LASTEXITCODE -eq 0) { $merged = $true }
-                        }
-                    }
-                }
-                if ($merged) {
-                    $cands += @{ number = 0; slug = ''; url = ''; title = ''; state = 'MERGED'; headRefName = $name; how = 'git-branch'; repo = $spec; merged = $true }
-                }
-            }
-        } catch { } finally { $ErrorActionPreference = $prevEap }
+            Push-Location $PSScriptRoot
+            try { $out = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') @ghArgs --repo $slug 2>$null } finally { Pop-Location }
+            if ($LASTEXITCODE -ne 0) { return @() }
+            return @(ConvertFrom-GhJsonRows $out)
+        } catch { return @() }
     }
-    return @{ HasMerged = (@($cands).Count -gt 0); Candidates = @($cands) }
+    if (-not (Test-Path $spec)) { return @() }
+    Push-Location $spec
+    try {
+        $out = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') @ghArgs 2>$null
+        if ($LASTEXITCODE -ne 0) { return @() }
+        return @(ConvertFrom-GhJsonRows $out)
+    } catch {
+        return @()
+    } finally {
+        Pop-Location
+    }
 }
 
 # [giip #4335] 이슈 본문/코멘트 텍스트에서 PR 링크(https://github.com/OWNER/REPO/pull/N)를 뽑아낸다.
@@ -368,11 +302,23 @@ function Get-LegacyIssuePrCandidates($isn, $repos, $LinkTexts = @()) {
     # 관용 표기 "#<isn>" 형태로만 매치한다(bare isn 아님).
     $isnBodyRe = "#$isn(?!\d)"
     $cands = @()
-    # [NO-GH] 사용자 지시 2026-12-08: 종전 1)정확 head 브랜치 / 2)넓은 검색은 `gh pr list` 였다 — 제거.
-    #   대신 git 만으로 얻는 머지 양성 증거(Get-GitMergedEvidenceForIsn)만 후보로 쓴다. 증거가 없으면 후보 0건이며,
-    #   그것은 "PR 없음"이 아니라 "판정 불가"다(호출부는 Test-GissuePrJudgementAvailable 로 쓰기를 막는다).
-    $gitEv = Get-GitMergedEvidenceForIsn $isn $repos
-    foreach ($c in @($gitEv.Candidates)) { $cands += $c }
+    foreach ($repo in $repos) {
+        # 1) 정확한 head 브랜치 매치(가장 신뢰도 높음 — 이 코드베이스의 브랜치 규약).
+        $exact = Invoke-GhPrQuery $repo @('pr', 'list', '--head', "bot/task-giip-$isn", '--state', 'all', '--json', 'number,state,url,title,headRefName')
+        foreach ($e in $exact) {
+            if (-not (Test-ValidPrNumber $e.number)) { continue }
+            $cands += @{ number = [int64]$e.number; slug = (Get-RepoSlugFromUrl $e.url); url = "$($e.url)"; title = "$($e.title)"; state = "$($e.state)"; headRefName = "$($e.headRefName)"; how = 'exact'; repo = "$repo"; merged = ("$($e.state)" -eq 'MERGED') }
+        }
+        if ($cands.Count -gt 0) { break }
+        # 2) 넓은 검색 폴백(다르게 명명된 브랜치/본문 참조 대응).
+        $broad = Invoke-GhPrQuery $repo @('pr', 'list', '--state', 'all', '--search', "giip-$isn", '--json', 'headRefName,title,body')
+        foreach ($pr in $broad) {
+            if (($pr.headRefName -and $pr.headRefName -match $isnRe) -or ($pr.title -and $pr.title -match $isnRe) -or ($pr.body -and $pr.body -match $isnBodyRe)) {
+                $cands += @{ number = [int64]$pr.number; slug = ''; url = ''; title = "$($pr.title)"; state = ''; headRefName = "$($pr.headRefName)"; how = 'broad'; repo = "$repo"; merged = $false }
+            }
+        }
+        if ($cands.Count -gt 0) { break }
+    }
     # 3) [giip #4335] 레포 스캔 범위 밖: 이슈 본문/코멘트에 실제로 링크된, 이 isn 을 참조하는 PR 이 있으면 인정.
     if (@($LinkTexts).Count -gt 0) {
         $links = Get-PrLinksFromText $LinkTexts
@@ -419,12 +365,20 @@ function Get-AttributionOrgs($repos) {
 }
 
 # Node 정본(`lib/pr-lookup.mjs`)을 CLI 로 호출해 증거 기반 후보를 받는다. 실패 시 $null.
-# [NO-GH] 사용자 지시 2026-12-08: 호출하던 `lib/pr-lookup-cli.mjs` 가 gh(`gh search prs/commits`, `gh api`)로 조회했으므로
-#   이 함수는 더 이상 CLI 를 실행하지 않고 항상 $null("Node 경로 사용 불가")을 돌려준다. 호출부(Get-IssuePrAttribution)는
-#   $null 이면 git 머지 증거 폴백(Get-GitMergedEvidenceForIsn)으로 떨어진다. 종전 본문은 커밋 c4aa58a 참고.
 function Get-IssuePrAttributionViaNode($isn, $repos, $Orgs = @()) {
-    if (Test-Path function:\Write-NoGhLog) { Write-NoGhLog 'PR 귀속 조직 전 검색(pr-lookup-cli)' }
-    return $null
+    $cli = Join-Path (Join-Path $PSScriptRoot 'lib') 'pr-lookup-cli.mjs'
+    if (-not (Test-Path $cli)) { return $null }
+    try {
+        # $args 는 PowerShell 자동변수라 덮어쓰지 않는다(giip #2504 리뷰 지적 회피).
+        $cliArgs = @($cli, "$isn")
+        foreach ($r in @($repos)) { $cliArgs += "$r" }
+        foreach ($o in @($Orgs)) { $cliArgs += @('--org', "$o") }
+        $out = & node @cliArgs 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+        $obj = ($out | Out-String).Trim() | ConvertFrom-Json
+        if (-not $obj -or -not $obj.ok) { return $null }
+        return $obj
+    } catch { return $null }
 }
 
 # 프로세스 캐시 — **Node 정본 경로 결과만** 캐시한다(스윕이 이슈당 2~3회 부른다).
@@ -449,8 +403,6 @@ function Get-IssuePrAttribution($isn, $repos, $LinkTexts = @(), $Orgs = @()) {
     # (1~3) Node 정본 경로 — 브랜치명/제목·본문/커밋 메시지.
     # **Node 결과만 캐시한다**(비용이 큰 쪽). 링크 경로(아래 4)는 매번 다시 조회한다 —
     #   PR 상태(머지 여부)는 시점에 따라 바뀌므로 캐시로 낡으면 "머지 안 됐다"로 오판할 수 있다.
-    # [NO-GH] 사용자 지시 2026-12-08: Node 경로(gh search/gh api)는 제거됐다 — Get-IssuePrAttributionViaNode 는 항상 $null.
-    #   아래 "node 를 못 쓰는 환경 폴백"이 git 머지 양성 증거(Get-GitMergedEvidenceForIsn)로 대신한다.
     $nodeKey = "$isn|" + ((@($orgs) | Sort-Object) -join ',')
     if ($script:PrAttributionCache.ContainsKey($nodeKey)) {
         $node = $script:PrAttributionCache[$nodeKey]
@@ -483,18 +435,14 @@ function Get-IssuePrAttribution($isn, $repos, $LinkTexts = @(), $Orgs = @()) {
         $legacy = Get-LegacyIssuePrCandidates $isn $repos $LinkTexts
         $cands += @($legacy.Candidates)
         foreach ($c in @($legacy.Candidates)) { if ($c.how -and $sources -notcontains $c.how) { $sources += $c.how } }
-        # [NO-GH] Known = "PR 존재 여부를 확정할 수 있었는가". git 으로 머지 양성 증거를 찾았을 때만 참이다.
-        #   증거 0건은 "PR 없음"이 아니라 "판정 불가"이므로 Known=$false → 하위 판정(체크리스트 code 항목 보정 등)이
-        #   이 결과로 쓰기/보정을 하지 않는다(Get-ChecklistPrEvidence 의 Known 계약).
-        $known = (@($legacy.Candidates).Count -gt 0)
+        $known = $true
     }
 
-    # 중복 제거(slug+번호 기준) — 같은 PR 이 여러 탐색면에서 잡힐 수 있다. git 증거(번호 0)는 sha/브랜치로 구분한다.
+    # 중복 제거(slug+번호 기준) — 같은 PR 이 여러 탐색면에서 잡힐 수 있다.
     $seen = @{}
     $uniq = @()
     foreach ($c in $cands) {
         $k = "$($c.slug)#$($c.number)"
-        if ("$($c.how)" -like 'git-*') { $k = "$($c.how)|$($c.repo)|$($c.sha)|$($c.headRefName)" }
         if ($seen.ContainsKey($k)) { continue }
         $seen[$k] = $true
         $uniq += $c
@@ -506,7 +454,7 @@ function Get-IssuePrAttribution($isn, $repos, $LinkTexts = @(), $Orgs = @()) {
         $lines += "- 탐색 경로: $(($sources | Sort-Object -Unique) -join ', ')"
         foreach ($p in @($uniq | Select-Object -First 8)) {
             $st = if ($p.state) { $p.state } else { '?' }
-            $lines += "- $(if ($p.number) { "PR #$($p.number)" } else { '머지 증거(git)' }) [$st] $(if ($p.slug) { $p.slug } else { $p.repo }) — 탐지:$($p.how) $(if ($p.headRefName) { "head=$($p.headRefName)" } else { '' }) $(if ($p.url) { $p.url } else { '' })"
+            $lines += "- PR #$($p.number) [$st] $(if ($p.slug) { $p.slug } else { $p.repo }) — 탐지:$($p.how) $(if ($p.headRefName) { "head=$($p.headRefName)" } else { '' }) $(if ($p.url) { $p.url } else { '' })"
         }
     }
     $primary = $null
@@ -644,11 +592,21 @@ function Get-RepoSlugFromUrl($url) {
 #   (실제로 giip #2464 가 Node 쪽만 넓혀 PowerShell 쪽에 그대로 남은 것이 giip #2504 오탐의
 #   구조적 배경이다). 그래서 규칙은 한 곳(pr-lookup.mjs)에만 두고 `lib/pr-lookup-cli.mjs` 로 호출한다.
 # 실패(node 없음/예외/JSON 파싱 실패)하면 $null 을 돌려주고, 호출부가 기존 PowerShell 경로로 폴백한다.
-# [NO-GH] 사용자 지시 2026-12-08: 위 Get-IssuePrAttributionViaNode 와 같은 이유로 CLI 를 실행하지 않고 $null 을 돌려준다
-#   (PR 대표 선정에 쓰던 `lib/pr-lookup-cli.mjs` 가 gh 조회였다). Get-IssuePrInfo 는 $null 을 "PR 정보 없음(판정 불가)"로 다룬다.
 function Get-IssuePrInfoViaNode($isn, $repos) {
-    if (Test-Path function:\Write-NoGhLog) { Write-NoGhLog 'PR 대표 선정(pr-lookup-cli)' }
-    return $null
+    $cli = Join-Path (Join-Path $PSScriptRoot 'lib') 'pr-lookup-cli.mjs'
+    if (-not (Test-Path $cli)) { return $null }
+    try {
+        # $args 는 PowerShell 자동변수라 덮어쓰지 않는다(giip #2504 리뷰 지적 회피).
+        # [giip #4840/#4839] 조직도 넘긴다 — 로컬 후보가 "이 isn 을 선언하지 않은" PR 뿐이면 조직 전에서
+        # 진짜 담당 PR 을 찾는다(선언 우선 규칙은 CLI 가 적용한다).
+        $cliArgs = @($cli, "$isn") + @($repos)
+        foreach ($o in @(Get-AttributionOrgs $repos)) { $cliArgs += @('--org', "$o") }
+        $out = & node @cliArgs 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+        $obj = ($out | Out-String).Trim() | ConvertFrom-Json
+        if (-not $obj -or -not $obj.ok) { return $null }
+        return $obj
+    } catch { return $null }
 }
 
 # 이 isn 에 대응하는 PR 의 상세(repo 경로/번호/url/title/slug)를 하나 찾아 돌려준다. 없으면 $null.
@@ -753,11 +711,6 @@ function Get-PrDiffSummary($repo, $prNumber, $slug = $null) {
                     $fromGit = $true
                 }
             }
-        }
-        if (-not $fromGit) {
-            # [NO-GH] 사용자 지시 2026-12-08: clone 이 없거나 git 으로 못 읽은 경우의 종전 폴백(`gh pr view --json files` /
-            #   `gh pr diff`)은 제거됐다. 이 경우 PR 의 파일 목록·diff 는 "판정 불가"(빈 값)로 돌려준다.
-            if (Test-Path function:\Write-NoGhLog) { Write-NoGhLog 'PR 파일 목록/diff 조회(clone 없음 또는 git 조회 실패)' }
         }
         if ($diffRaw) {
             $diffText = ($diffRaw | Out-String)
@@ -1587,7 +1540,7 @@ function Get-ChecklistPrEvidence($isn, $repos, $LinkTexts = @()) {
             $cands = @($attr.Candidates | Where-Object { $_ })
             foreach ($p in @($cands | Select-Object -First 6)) {
                 $st = if ($p.state) { $p.state } else { '?' }
-                $lines += "- $(if ($p.number) { "PR #$($p.number)" } else { '머지 증거(git)' }) [$st] $(if ($p.slug) { $p.slug } else { $p.repo }) $(if ($p.url) { $p.url } else { '' }) (탐지:$($p.how))"
+                $lines += "- PR #$($p.number) [$st] $(if ($p.slug) { $p.slug } else { $p.repo }) $(if ($p.url) { $p.url } else { '' }) (탐지:$($p.how))"
                 $d = $null
                 try { $d = Get-PrDiffSummary $p.repo $p.number $(if ($p.slug) { $p.slug } else { Get-RepoSlugFromUrl $p.url }) } catch { }
                 if ($d -and $d.files) {
@@ -1911,4 +1864,77 @@ function Test-ChecklistUnmetRepeat($Comments, $Items) {
     $prevSig = (@($prev | ForEach-Object { & $norm $_.Text } | Sort-Object) -join '|')
     $curSig = (@($Items | Where-Object { $_.Verdict -eq 'UNMET' } | ForEach-Object { & $norm $_.Text } | Sort-Object) -join '|')
     return ([bool]$prevSig -and $prevSig -eq $curSig)
+}
+
+# ── PR #626 병합 시 이식 (2026-12-10): review-merged-presweep.ps1 이 호출하지만 main 의 이 lib 에
+#    정의가 없던 함수. PR #626 의 gissue-audit-lib.ps1 에서 그대로 가져왔다.
+# [NO-GH] git 만으로 얻는 "머지된 대응 증거"(양성 증거 전용). gh 대신 쓴다.
+#   각 로컬 레포(`slug:` 항목은 로컬 clone 이 없어 판정 불가 → 건너뜀)에서:
+#   (a) origin 기준 브랜치(origin/main→origin/master→origin/dev)의 커밋 메시지에 `giip <isn>` 흔적이 있다(squash/merge 모두).
+#   (b) origin 의 원격 브랜치 이름에 isn(숫자 경계)이 있고 그 끝이 기준 브랜치에 머지됐다
+#       (조상이거나, 브랜치가 바꾼 파일의 내용이 기준 브랜치와 동일 = squash 대응).
+#   **음성(증거 없음)은 "PR 없음"이 아니라 "판정 불가"다** — 호출부는 이 함수의 결과로 되돌림을 하지 않는다.
+#   fetch 실패·git 오류는 증거 없음으로 처리한다(fail-closed: 머지 단정을 하지 않는다).
+# 반환: @{ HasMerged=<bool>; Candidates=@(@{ number=0; slug=''; url=''; title; state='MERGED'; headRefName; how; repo; merged=$true }) }
+function Get-GitMergedEvidenceForIsn($isn, $repos) {
+    $cands = @()
+    $isnInt = 0
+    if (-not [int]::TryParse("$isn", [ref]$isnInt) -or $isnInt -le 0) { return @{ HasMerged = $false; Candidates = @() } }
+    foreach ($repo in @($repos)) {
+        $spec = "$repo"
+        if ($spec.Trim() -eq '' -or $spec -match '^slug:') { continue }
+        if (-not (Test-Path -LiteralPath $spec)) { continue }
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & git -C $spec fetch -q origin 2>$null | Out-Null   # 실패해도 기존 ref 로 양성 증거만 찾는다
+            $base = $null
+            foreach ($b in @('origin/main', 'origin/master', 'origin/dev')) {
+                & git -C $spec rev-parse -q --verify "$b^{commit}" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $base = $b; break }
+            }
+            if (-not $base) { continue }
+            # (a) 기준 브랜치 커밋 메시지의 `giip <isn>` 흔적 — 번호만의 `#N` 은 GitHub PR 번호와 충돌하므로 쓰지 않는다.
+            $re = "giip[[:space:]#:_-]*$isnInt([^0-9]|$)"
+            $logLines = @(& git -C $spec log $base -E -i "--grep=$re" -n 5 "--format=%H`t%s" 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                foreach ($ln in $logLines) {
+                    if (-not $ln) { continue }
+                    $p = "$ln" -split "`t", 2
+                    $cands += @{ number = 0; slug = ''; url = ''; title = "$($p[1])"; state = 'MERGED'; headRefName = ''; how = 'git-log'; repo = $spec; merged = $true; sha = "$($p[0])" }
+                }
+            }
+            # (b) 원격 브랜치 이름에 isn(숫자 경계) + 머지 판정
+            $refs = @(& git -C $spec for-each-ref '--format=%(refname:short)' refs/remotes/origin 2>$null)
+            foreach ($r in $refs) {
+                $name = "$r" -replace '^origin/', ''
+                if (-not $name -or $name -eq 'HEAD') { continue }
+                if ($name -notmatch "(?<!\d)$isnInt(?!\d)") { continue }
+                $merged = $false
+                & git -C $spec merge-base --is-ancestor $r $base 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    # 조상이어도 "새로 판 빈 브랜치(고유 작업 없음)"는 머지 증거가 아니다 — 기준과 갈라진 적이 있어야 한다.
+                    $tip = "$(& git -C $spec rev-parse $r 2>$null)".Trim()
+                    $baseTip = "$(& git -C $spec rev-parse $base 2>$null)".Trim()
+                    $mergeParents = @(& git -C $spec log --merges '--format=%P' $base 2>$null) | ForEach-Object { ("$_" -split ' ') | Select-Object -Skip 1 }
+                    if ($tip -and $tip -ne $baseTip -and ($mergeParents -contains $tip)) { $merged = $true }
+                }
+                if (-not $merged) {
+                    # squash 대응: 브랜치가 바꾼 파일들의 내용이 기준 브랜치와 같으면 머지된 것으로 본다.
+                    $mb = "$(& git -C $spec merge-base $base $r 2>$null)".Trim()
+                    if ($mb) {
+                        $files = @(& git -C $spec diff --name-only $mb $r 2>$null | Where-Object { $_ })
+                        if ($files.Count -gt 0) {
+                            & git -C $spec diff --quiet $base $r -- @($files) 2>$null
+                            if ($LASTEXITCODE -eq 0) { $merged = $true }
+                        }
+                    }
+                }
+                if ($merged) {
+                    $cands += @{ number = 0; slug = ''; url = ''; title = ''; state = 'MERGED'; headRefName = $name; how = 'git-branch'; repo = $spec; merged = $true }
+                }
+            }
+        } catch { } finally { $ErrorActionPreference = $prevEap }
+    }
+    return @{ HasMerged = (@($cands).Count -gt 0); Candidates = @($cands) }
 }

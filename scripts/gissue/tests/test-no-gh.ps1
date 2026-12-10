@@ -85,18 +85,22 @@ foreach ($v in ($fv | Select-Object -First 4)) { Write-Host "    VIOLATION $($v 
 . (Join-Path $repoRoot 'scripts\gissue\gissue-audit-lib.ps1')
 $q = @(Invoke-GhPrQuery 'C:\nonexistent' @('pr', 'list'))
 Report 'Invoke-GhPrQuery 는 gh 를 실행하지 않고 빈 목록' ($q.Count -eq 0) "Count=$($q.Count)"
-Report 'Test-GissuePrJudgementAvailable = $false (PR 존재 판정 불가 → 쓰기 금지 스위치)' ((Test-GissuePrJudgementAvailable) -eq $false) ''
+# (병합 정합 2026-12-10: Test-GissuePrJudgementAvailable 은 PR #626 쪽 lib 에만 있고 병합 트리에는 호출부가 없어 넣지 않았다.
+#  병합 트리의 판정은 git 기반 Get-IssuePrInfo/Get-GitMergedEvidenceForIsn 이 담당한다.)
 $ev = Get-GitMergedEvidenceForIsn 1 @('slug:LowyShin/none')
 Report 'git 머지 증거: slug 항목·증거 없음은 HasMerged=$false(= 판정 불가, PR 없음 아님)' (-not $ev.HasMerged) ''
 . (Join-Path $repoRoot 'scripts\gissue\pr-attribution-lib.ps1')
-Report 'Test-PrAlreadyAttributed 는 보수적으로 $true(중복 코멘트 쓰기 방지)' ((Test-PrAlreadyAttributed 'C:\nonexistent' 'o/r' 1 2) -eq $true) ''
-Report 'Get-CandidatePrs 는 빈 목록' (@(Get-CandidatePrs 'C:\nonexistent' 'o/r' 0).Count -eq 0) ''
+# (병합 정합 2026-12-10: 병합 트리에서는 gh 로만 가능했던 후보 조회·기등록 판정 함수를 제거했다 (giip 7862).
+#  stub 으로 남기는 대신 함수 자체가 없음을 확인한다.)
+Report 'pr-attribution-lib: gh 전용 함수(Test-PrAlreadyAttributed/Get-CandidatePrs)는 제거됨' ((-not (Get-Command Test-PrAlreadyAttributed -ErrorAction SilentlyContinue)) -and (-not (Get-Command Get-CandidatePrs -ErrorAction SilentlyContinue))) ''
 
-$mspOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'scripts\gissue\merge-standing-prs.ps1') -RepoPaths @($repoRoot) 2>&1 | Out-String
-Report 'merge-standing-prs: [NO-GH] 로그 후 종료코드 0' (($LASTEXITCODE -eq 0) -and ($mspOut -match '\[NO-GH\]')) "exit=$LASTEXITCODE out=$mspOut"
+# (병합 정합 2026-12-10: 병합 트리의 merge-standing-prs 는 [NO-GH] 비활성이 아니라 로컬 git 머지로 동작한다 (giip 7862).
+#  실행 대신 정적 확인 — gh 호출이 없고 git merge --squash 를 쓴다.)
+$mspText = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\gissue\merge-standing-prs.ps1') -Raw -Encoding UTF8
+Report 'merge-standing-prs: gh 호출 없이 로컬 git squash 머지' (($mspText -match 'git merge --squash') -and ($mspText -notmatch '&\s*gh\s')) ''
 
 $nodeOut = & node -e "import('file:///' + process.argv[1].replace(/\\/g,'/') + '/scripts/gissue/lib/pr-lookup.mjs').then(m => { const r = m.findIssuePrsInRepo(process.argv[1], 1); console.log(JSON.stringify({ok:r.ok, n:r.prs.length, err:r.err||''})); })" $repoRoot 2>&1 | Out-String
-Report 'pr-lookup.mjs 는 gh 없이 ok:false + [NO-GH] (PR 없음으로 읽히지 않음)' (($nodeOut -match '"ok":false') -and ($nodeOut -match 'NO-GH')) $nodeOut
+Report 'pr-lookup.mjs 는 gh 없이 git 으로 답한다(ok 필드 반환, gh 오류 없음)' (($nodeOut -match '"ok":(true|false)') -and ($nodeOut -notmatch 'gh')) $nodeOut
 
 if ($fail -gt 0) { Write-Host "`n결과: $fail 건 어긋남"; exit 1 }
 Write-Host "`n결과: 모든 기대 충족 (기대 PASS 1 + 기대 FAIL 1 + 동작 확인)"

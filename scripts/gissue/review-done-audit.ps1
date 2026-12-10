@@ -303,10 +303,25 @@ function Get-IssueClassification($allText, $latestCommentText) {
 
 # REVIEW+PR있음(미머지)일 때 그 PR 이 얼마나 방치됐는지(시간) — 없으면 -1.
 function Get-PrUpdatedAtHours($isn, $repos) {
-    # [NO-GH] 사용자 지시 2026-12-08: 종전 본문은 `gh pr list --state open --search giip-<isn> --json updatedAt` 로
-    #   열린 PR 의 방치 시간을 구했다(커밋 c4aa58a 참고). gh 제거 후에는 "알 수 없음(-1)"만 돌려준다 —
-    #   -1 은 호출부에서 "방치 기준 미달"로 읽혀 되돌림을 하지 않는 안전한 값이다.
-    Write-AuditLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (열린 PR 방치 시간, isn=$isn)"
+    $isnRe = "(?<!\d)$isn(?!\d)"
+    foreach ($repo in $repos) {
+        Push-Location $repo
+        try {
+            $broad = & node (Join-Path $PSScriptRoot 'lib/git-pr.mjs') pr list --state open --search "giip-$isn" --json headRefName,title,updatedAt 2>$null
+            if ($LASTEXITCODE -eq 0 -and $broad) {
+                $arr = $broad | ConvertFrom-Json
+                foreach ($pr in @($arr)) {
+                    if (($pr.headRefName -and $pr.headRefName -match $isnRe) -or ($pr.title -and $pr.title -match $isnRe)) {
+                        $u = Parse-Utc $pr.updatedAt
+                        Pop-Location
+                        if (-not $u) { return -1 }
+                        return [int]((Get-Date).ToUniversalTime() - $u).TotalHours
+                    }
+                }
+            }
+        } catch { }
+        Pop-Location
+    }
     return -1
 }
 
@@ -751,24 +766,18 @@ function Invoke-AuditIssue($iss, $repos) {
         }
         elseif ($hasAny) {
             if ($status -eq 'DONE') {
-                $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nDONE 이지만 대응 PR이 머지되지 않았습니다(완료 위조 방지, giip #1123). READY 로 되돌려 재처리 대상으로 전환합니다.`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 이 isn 에 대응하는 PR이 실제로 머지됐는가(PR 화면의 머지 상태 확인)`n- [ ] 머지되지 않았다면 왜 DONE 으로 전이됐는지(오판정 여부) 확인했는가`n- [ ] PR을 마저 머지하거나, PR이 불필요한 이슈라면 그 사유를 코멘트로 남겼는가"
+                $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nDONE 이지만 대응 PR이 머지되지 않았습니다(완료 위조 방지, giip #1123). READY 로 되돌려 재처리 대상으로 전환합니다.`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 이 isn 에 대응하는 PR이 실제로 머지됐는가(로컬 클론 fetch 뒤 git merge-base --is-ancestor·git cherry로 대조 — 규칙 62의 정본 확인은 로컬 git이다)`n- [ ] 머지되지 않았다면 왜 DONE 으로 전이됐는지(오판정 여부) 확인했는가`n- [ ] PR을 마저 머지하거나, PR이 불필요한 이슈라면 그 사유를 코멘트로 남겼는가"
                 $decisionMarker = 'REVERT'; $decisionNewStatus = 'READY'
             } else {
                 $prAgeH = Get-PrUpdatedAtHours $isn $repos
                 if ($prAgeH -ge $StalePrHours) {
-                    $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nREVIEW 이지만 대응 PR이 미머지 상태로 약 ${prAgeH}시간 방치되어 있습니다(기준 ${StalePrHours}h). READY 로 되돌려 재처리 대상으로 전환합니다. (pr-gate-sweep.ps1 은 'PR 자체가 없는' 케이스만 다루므로 이 방치 케이스는 이 스크립트 소관, giip #1123)`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 열려있는 PR의 CI가 green인지 확인했는가(PR 화면의 Checks 탭)`n- [ ] CI가 실패 중이라면 원인을 고쳐 다시 push했는가`n- [ ] 머지 가능한 상태인데 방치됐다면 지금 머지했는가"
+                    $decisionBody = "[REVIEW-AUDIT:REVERT] (재검증 시각: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))`nREVIEW 이지만 대응 PR이 미머지 상태로 약 ${prAgeH}시간 방치되어 있습니다(기준 ${StalePrHours}h). READY 로 되돌려 재처리 대상으로 전환합니다. (pr-gate-sweep.ps1 은 'PR 자체가 없는' 케이스만 다루므로 이 방치 케이스는 이 스크립트 소관, giip #1123)`n`n다음 작업자가 그대로 실행 가능한 체크리스트(giip #2085):`n- [ ] 열려있는 PR의 CI가 green인지 확인했는가(CI 상태는 git에 없는 정보라 커넥터 경로로 확인한다)`n- [ ] CI가 실패 중이라면 원인을 고쳐 다시 push했는가`n- [ ] 머지 가능한 상태인데 방치됐다면 지금 머지했는가"
                     $decisionMarker = 'REVERT'; $decisionNewStatus = 'READY'
                 } else {
                     Write-AuditLog "isn=${isn}: REVIEW + PR 있음(미머지, 약 ${prAgeH}h < ${StalePrHours}h 기준) — 아직 방치로 보지 않음, 조치 없음."
                     return
                 }
             }
-        }
-        elseif (-not (Test-GissuePrJudgementAvailable)) {
-            # [NO-GH] 사용자 지시 2026-12-08: git 으로 머지 증거를 못 찾았다는 것은 "PR 없음"이 아니라 "판정 불가"다
-            #   (열린 PR·다른 레포 PR·로컬 clone 없는 레포는 git 만으로 못 본다). DONE→READY 되돌림·"PR 없음" 단정을 하지 않는다.
-            Write-AuditLog "[NO-GH] 사용자 지시 2026-12-08: 스케줄러 gh 제거 — 이 판정/작업은 수행하지 않음 (isn=${isn}: 머지 증거 없음 = 판정 불가, status=$status 유지)"
-            return
         }
         else {
             if ($status -eq 'DONE') {
