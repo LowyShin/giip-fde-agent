@@ -11,9 +11,12 @@
 ---
 
 ## 2026-12-11 — 짧은 간격 CQE 체크 신설 (giip 8042)
-- CQE 반복 실행(예: 5분)이 대상 CSN의 스케줄러 큐를 확인해, 처리할 건이 있고 스케줄러가 실행 중이 아니면 그 CSN의 스케줄러 정규 실행(`-OnlyCsn`)을 기동하는 체크 스크립트 `scripts/cqe/check-ready-and-launch.ps1`을 추가했다. 처리할 건이 없으면 아무것도 하지 않는다.
+- CQE 반복 실행(예: 5분)이 대상 CSN의 스케줄러 큐를 확인해, 처리할 건이 있고 그 CSN이 지금 처리 중이 아니면 그 CSN의 스케줄러 정규 실행(`-OnlyCsn`)을 기동하는 체크 스크립트 `scripts/cqe/check-ready-and-launch.ps1`을 추가했다. 처리할 건이 없으면 아무것도 하지 않는다.
 - 대상 CSN은 코드가 아니라 CQE 등록 파라미터로 주입한다(스크립트에 CSN 하드코딩 없음). 중복 방지는 체크 락 + 실행 중 확인 + 러너 락의 3중 구조이고, "처리할 건" 판정은 스케줄러 자신의 큐를 써서 claim 중(IN_PROGRESS)인 건이 기동을 유발하지 않는다.
 - 기동 형태는 건별 `-OnlyIsn`이 아니라 CSN 범위 정규 실행이다 — 근거와 사양은 `hourly-issue-scheduler-runtime.md` §19. 파라미터·조회 실패는 CQE 실행 로그에 오류로 남는다.
+- **큐 출처를 주입 가능하게 바꾸고(2026-12-11 실측 반영)** — 이 레포의 큐는 API 경유(`list-issues.js`)인데 러너가 직접 도는 호스트의 큐는 DB 직접 조회(`Get-GissueIssueQueue`)다. 체크가 다른 구현의 큐를 보면 판정이 갈리므로, 큐 조회부를 **큐 제공자 스크립트**(`<isn>|<status>` 줄 출력)로 주입하게 했다. 제공자가 죽거나 출력 계약에 어긋나면 조용히 넘어가지 않고 종료코드 1로 실패한다.
+- **"실행 중" 판정을 호스트 전체에서 CSN 단위로 정정** — 시간별 러너가 사실상 상시 살아 있어 호스트 전체 기준으로 삼으면 이 체크가 영영 기동되지 않는다. 이제 CSN 별 락 파일의 PID 생존과 직전 감지기의 `-OnlyCsn` 실행만으로 판단한다. 기동 트리거 큐 상태도 PENDING·READY·STALE_IN_PROGRESS 로 한정해 REVIEW 백로그만 남은 CSN 의 시간별 주기를 바꾸지 않는다.
+- PS 5.1 배열 함정(ConvertFrom-Json 이 JSON 배열을 "배열 객체 1개"로 접는 문제) 수정 — 큐 건수와 첫 건 isn 이 둘 다 틀리던 것을 고쳤고, 회귀 테스트 `scripts/gissue/tests/test-check-ready-and-launch.ps1` (30판정, 기대 PASS·FAIL 포함)로 고정했다.
 
 ## 2026-12-10 — PR #626 병합 정합: 봇 gh 제거와 no-gh 스캐너를 main 에 합류
 - PR #626(스케줄러·봇 gh 제거)의 충돌을 해소했다. 스케줄러 파일은 main 의 최종 상태(전부 제거, giip 7862)를 유지하고, #626 의 신규분인 slack-bot·slack-bot-minimax 의 gh 조회 제거, lib/no-gh.ps1 스캐너와 test-no-gh.ps1, review-merged-presweep 가 호출하지만 main 에 정의가 없던 Get-GitMergedEvidenceForIsn 함수를 합류시켰다.
