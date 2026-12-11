@@ -6,9 +6,14 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-10**
+**기준일 (as of): 2026-12-11**
 
 ---
+
+## 2026-12-11 — 짧은 간격 CQE 체크 신설 (giip 8042)
+- CQE 반복 실행(예: 5분)이 대상 CSN의 스케줄러 큐를 확인해, 처리할 건이 있고 스케줄러가 실행 중이 아니면 그 CSN의 스케줄러 정규 실행(`-OnlyCsn`)을 기동하는 체크 스크립트 `scripts/cqe/check-ready-and-launch.ps1`을 추가했다. 처리할 건이 없으면 아무것도 하지 않는다.
+- 대상 CSN은 코드가 아니라 CQE 등록 파라미터로 주입한다(스크립트에 CSN 하드코딩 없음). 중복 방지는 체크 락 + 실행 중 확인 + 러너 락의 3중 구조이고, "처리할 건" 판정은 스케줄러 자신의 큐를 써서 claim 중(IN_PROGRESS)인 건이 기동을 유발하지 않는다.
+- 기동 형태는 건별 `-OnlyIsn`이 아니라 CSN 범위 정규 실행이다 — 근거와 사양은 `hourly-issue-scheduler-runtime.md` §19. 파라미터·조회 실패는 CQE 실행 로그에 오류로 남는다.
 
 ## 2026-12-10 — PR #626 병합 정합: 봇 gh 제거와 no-gh 스캐너를 main 에 합류
 - PR #626(스케줄러·봇 gh 제거)의 충돌을 해소했다. 스케줄러 파일은 main 의 최종 상태(전부 제거, giip 7862)를 유지하고, #626 의 신규분인 slack-bot·slack-bot-minimax 의 gh 조회 제거, lib/no-gh.ps1 스캐너와 test-no-gh.ps1, review-merged-presweep 가 호출하지만 main 에 정의가 없던 Get-GitMergedEvidenceForIsn 함수를 합류시켰다.

@@ -338,6 +338,7 @@ GitHub에서 머지했지만, 그 PR을 병합한 세션이 로컬 `lowyworkenv`
 ## 14) 연결 문서
 
 - **이슈 번호 지정 실행(`-OnlyIsn`) AI 인스턴스용 유저가이드**: `./only-isn-ai-guide.md` (사양은 본 문서 §18)
+- **짧은 간격 CQE 체크**: `./hourly-issue-scheduler-runtime.md` §19 — CQE 반복 실행이 대상 CSN에 처리할 건이 있을 때만 스케줄러를 기동하는 체크(`scripts/cqe/check-ready-and-launch.ps1`). 대상 CSN은 CQE 등록 파라미터로 주입한다.
 - **GitHub API 사용 이력 기록**: 스킬 `github-api-usage-log`(`../../.agent/skills/github-api-usage-log/SKILL.md`) — 엔진이 GitHub API(gh·커넥터·직접 호출)를 쓰면 작업 직후 `gh_usage_log.py add --csn <CSN> --issue <isn> --route <gh|connector|api>` 로 기록한다. 러너 지시문(공통 절대 규칙)에도 같은 절차가 들어 있다. 한도 절약 규칙은 `.agent/rules/62_github_api_quota_discipline.md`.
 - **Docker 배포(auto clone + csn/sk/login_id 자동 등록 + Linux/pwsh 이식)**: `./docker-deployment.md`
 - **보조 시간별 스케줄러 5종 + 태스크 등록 게이트**: `./aux-hourly-schedulers.md` (§15 참고)
