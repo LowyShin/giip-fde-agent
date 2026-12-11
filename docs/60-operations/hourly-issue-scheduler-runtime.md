@@ -637,13 +637,20 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 
 - 트리거: CQE 반복 등록(주기 5분)이 `scripts/cqe/check-ready-and-launch.ps1`을 실행한다.
 - 대상 CSN은 코드가 아니라 **CQE 등록 파라미터**(`-TargetCsn` 또는 환경변수 `GISSUE_READY_CHECK_CSN`)로 주입한다. 스크립트에 CSN 번호를 하드코딩하지 않으며, 같은 스크립트를 어떤 CSN에도 등록할 수 있다. 같은 사실을 두 곳에서 관리하지 않기 위해, 대상·주기의 정본은 CQE 등록 하나다.
-- 체크아웃 경로는 `-RepoRoot` 또는 환경변수 `GISSUE_REPO_ROOT`로 주입한다.
+- 체크아웃 경로는 `-RepoRoot` 또는 환경변수 `GISSUE_REPO_ROOT`로 주입한다. 이 경로가 가리키는 곳에서 **러너**(`run-gissue-claude.ps1`)를 찾는다.
+- **조회 CSN 과 인증 CSN 을 분리**한다 — `-AuthCsn`(환경변수 `GISSUE_READY_CHECK_AUTH_CSN`, 기본 = `-TargetCsn`). 대상 CSN 전용 SK 가 호스트 계정 파일에 없어도, sysadmin 계정의 SK 로 그 CSN 을 조회할 수 있다. 근거: `/api/giipIssues` 는 sysadmin(uLevel>=99) 계정의 키로 다른 CSN 의 이슈를 그대로 돌려준다(2026-12-12 실측 — sysadmin 계정 키로 다른 CSN 을 조회하면 응답의 `cSn` 이 **요청값과 일치**했다). `list-issues.js --auth-csn <M>` 이 이 분기를 구현한다(기본값이 같아 기존 호출은 그대로 동작).
+- **큐 제공자 주입** — `-QueueProvider`(기본: 이 스크립트와 같은 폴더의 `scripts/cqe/get-issue-queue.ps1`). 제공자는 `-TargetCsn`/`-AuthCsn`을 받아 **JSON 배열만 표준출력**에 내고, 종료코드 0(성공·빈 큐 포함)/1(실패)로 신호한다. DB 직접조회 큐를 쓰는 배치는 이 경로만 바꿔서 끼워 넣는다 — 체크 스크립트는 수정하지 않는다.
+- **러너 실행 여부 판정 주입** — `-RunnerRunningProbe`(선택). 기본은 이 스크립트가 CIM 으로 직접 조회한다. 주면 그 스크립트가 **러너 PID** 를 표준출력에 낸다(출력 없음 = 실행 중 아님).
 
 ### 19-2 동작
 1. 체크 단기 락(10분 미만이면 이번 체크를 건너뜀) — CQE 반복이 겹쳐도 같은 판정을 두 번 실행하지 않는다.
-2. 스케줄러 자신의 큐(`list-issues.js --csn <대상> --queue --json`)를 조회한다. 0건이면 아무것도 하지 않는다.
+2. 큐 제공자를 호출해 대상 CSN의 스케줄러 우선순위 큐를 조회한다(기본 제공자 = `get-issue-queue.ps1` → `list-issues.js --csn <대상> --auth-csn <인증> --queue --json`). 0건이면 아무것도 하지 않는다.
 3. 스케줄러(run-gissue-claude.ps1)가 이미 실행 중이면 새로 기동하지 않는다(호스트 단일 인스턴스; 러너의 CSN 락이 최종 방어선).
 4. 처리할 건이 있고 실행 중이 아니면 `run-gissue-claude.ps1 -OnlyCsn <대상>`을 분리 실행으로 기동한다.
+
+판정 결과는 `[READY-CHECK]` 접두사 + **ASCII 판정 코드**로 표준출력에 남긴다 — CQE 실행 로그가 정본 기록이다:
+`LOCKED` / `NO_QUEUE` / `QUEUE_OK count=<n>` / `ALREADY_RUNNING` / `WOULD_LAUNCH` / `LAUNCHED` / `ERROR`.
+(메시지 본문의 한글은 실행 환경의 코드페이지에 따라 `?` 로 깨질 수 있어, 기계 판정은 위 ASCII 코드만 근거로 삼는다.)
 
 ### 19-3 기동 형태로 정규 실행을 쓰는 이유
 건별 `-OnlyIsn`은 큐를 지정 1건으로 교체하고 우선순위를 우회하는 "특정 이슈를 지금" 처리용(§18)이라, CSN의 처리 파이프라인 전체를 깨우는 이 체크의 목적과 맞지 않는다. `-OnlyCsn` 정규 실행은 그 CSN만 대상으로 하면서 큐·게이트(NEEDS_DECISION 제외·쿨다운·[OPS] 제외)·락을 일반 경로 그대로 적용한다.
@@ -653,8 +660,13 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 - 체크 락 + 실행 중 확인 + 러너 락의 3중 구조로 같은 이슈가 중복 실행되지 않는다.
 
 ### 19-5 실패 가시화
-- 파라미터 없음·체크아웃 없음·큐 조회 실패(SK/AK 포함)는 `[READY-CHECK] ERROR` 출력과 종료코드 1로 남는다. CQE 실행 로그가 정본 기록이다 — 조용히 죽지 않는다.
+- 파라미터 없음·체크아웃 없음·러너 파일 없음·큐 제공자 파일 없음·큐 조회 실패(SK/AK 포함)는 `[READY-CHECK] ERROR` 출력과 종료코드 1로 남는다. CQE 실행 로그가 정본 기록이다 — 조용히 죽지 않는다.
 - `-DryRun`은 판정만 하고 기동하지 않는다(등록 직후 검증용).
+- `list-issues.js` 는 SK 를 못 찾으면 `[SK_NOT_FOUND]` ASCII 코드를 담은 오류를 낸다(메시지 한글은 코드페이지에 따라 깨질 수 있다).
+
+### 19-6 호스트 등록(지금까지의 실측 — giip 8042)
+- CQE 큐 행의 `csn` 은 **에이전트 SK 의 CSN** 이어야 한다. 픽업 SP(`pCQEQueueGetbySK`)의 조건이 `ms.csn = lwGetCSNbysk(@sk)` 이기 때문이다. 대상 CSN 을 큐 행의 csn 에 넣으면 에이전트가 집어가지 않고, 그 lssn 의 CQE 큐 전체가 영구 정지할 수 있다(giip #2557). ⇒ **대상 CSN 은 큐 행이 아니라 스크립트 파라미터**(`-TargetCsn`)로 넣는다.
+- 등록 시 확인: `LsvrDetail` 로 대상 lssn 의 `tLSvr.CSn` 이 작업 CSN 과 같은지 본다(`.agent/rules/76_keep_working_csn.md`).
 
 ## 머지 집합 디스크 캐시 (gh-cache) — gh 중복 호출 제거
 
