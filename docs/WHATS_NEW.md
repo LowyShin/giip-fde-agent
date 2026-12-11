@@ -6,9 +6,14 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-10**
+**기준일 (as of): 2026-12-11**
 
 ---
+
+## 2026-12-11 — 짧은 간격 폴링 감지기 readyWatch 신설 (giip 8042)
+- `readyWatch`를 설정한 CSN만 짧은 간격으로 PENDING/READY를 조회해 새 건을 러너의 `-OnlyIsn` 지정 실행으로 즉시 깨우는 감지기를 추가했다. 대상과 간격은 코드가 아니라 `csn-projects.json`의 CSN 항목 설정(`readyWatch: { enabled, intervalMin }`)으로 정한다 — 설정이 없는 CSN은 종전 시간별 동작 그대로다.
+- 구성: 본체 `watch-ready-issues.ps1`, 판정 정본 `lib/ready-watch.ps1`, 등록 스크립트 `register-ready-watch-task.ps1`(독립 태스크 `GIIP_ReadyWatch`, 5분 반복), 회귀 테스트 `test-ready-watch.ps1`. 중복 방지는 실행 락 + 상태 파일의 트리거 기록 + 러너 게이트의 3중 구조다.
+- 조회 실패(SK/AK 등 시작 단계)는 로그·종료코드·연속 실패 카운터로 남고, 임계 도달 시 ops CSN에 에피소드 이슈로 표면화된다(giip 7778 교훈). 사양은 `hourly-issue-scheduler-runtime.md` §19, 감지기 호출 규칙은 `only-isn-ai-guide.md` §4.
 
 ## 2026-12-10 — PR #626 병합 정합: 봇 gh 제거와 no-gh 스캐너를 main 에 합류
 - PR #626(스케줄러·봇 gh 제거)의 충돌을 해소했다. 스케줄러 파일은 main 의 최종 상태(전부 제거, giip 7862)를 유지하고, #626 의 신규분인 slack-bot·slack-bot-minimax 의 gh 조회 제거, lib/no-gh.ps1 스캐너와 test-no-gh.ps1, review-merged-presweep 가 호출하지만 main 에 정의가 없던 Get-GitMergedEvidenceForIsn 함수를 합류시켰다.

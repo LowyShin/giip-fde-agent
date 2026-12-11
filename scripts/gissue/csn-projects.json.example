@@ -27,6 +27,7 @@
       "workdir": "<このCSNの対象プロジェクトの絶対パス>",
       "restBranch": "<省略可 — このプロジェクトの常用作業ブランチが git リモートの既定ブランチ(main/master)と異なる場合のみ指定(例: dev-first運用のプロジェクトなら \"dev\")。指定しないと busy-check がその状態を毎回 BUSY と誤認し、強制アンブロックを繰り返す。>",
       "reviewTestedMaxAgeHours": "<省略可 — 0より大きい数値を指定すると、REVIEW/TESTED のうち elapsed(最新コメント時刻、無ければ登録日)がこの時間を超えたものをキューから除外する。省略/0 は無制限(既存動作)。>",
+      "readyWatch": "<省略可 — { \"enabled\": true, \"intervalMin\": 5 } の形。指定した CSN だけ watch-ready-issues.ps1(GIIP_ReadyWatch タスク、5分周期)が PENDING/READY をポーリングし、新規分を -OnlyIsn で即時起動する。省略/disabled は従来の時間別のみ(giip 8042、詳細は hourly-issue-scheduler-runtime.md §19)>",
       "enabled": true,
       "repos": "<省略可 — setup-csn-repos.ps1 が自動記録する [{name, slug, path}] 配列。コンソール GitHub Actions に登録された repo の clone 先。手で書くものではない>",
       "note": "<このCSN/プロジェクト固有の注意事項・聖域(コード修正禁止)ファイルなどをここに記録>"

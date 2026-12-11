@@ -630,6 +630,58 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 
 - `scripts/gissue/tests/test-only-isn.ps1` — 판정(RUN 5건·CSN 차단·게이트 유지 9건), 스킵 코멘트 문구, [OPS] 접두사와 `list-issues.js`의 커플링을 네트워크 없이 검증한다. 게이트 기대 건수에 포함된다.
 
+## 19) 짧은 간격 폴링 감지기 `readyWatch` (giip 8042)
+
+> §18의 `-OnlyIsn`을 "외부 감지기(5분 간격 폴링)"가 호출하는 구성을 정본 스크립트로 구현한 것이다. 호출자 쪽 규칙은 [`only-isn-ai-guide.md`](only-isn-ai-guide.md) §4가 정본이고, 이 절은 감지기 자체의 사양이다.
+
+### 19-1) 목적과 원칙
+
+- 시간별 회차(:07)만으로는 새 READY 건이 최대 1시간 묵는다. 감지기는 **발견만** 짧은 간격으로 하고, 처리는 러너의 기존 경로(-OnlyIsn)에 맡겨 큐·락·게이트 규칙을 흔들지 않는다.
+- **설정 기반 범용 메커니즘**: 코드에 특정 CSN을 하드코딩하지 않는다. 대상 CSN과 간격은 `csn-projects.json`의 CSN 항목 `readyWatch` 설정으로만 정한다. 설정이 없는 CSN은 감시되지 않고 종전 시간별 동작 그대로다.
+- 감지기는 처리 본체와 **다른 독립 스케줄 작업**으로 돈다(§16과 같은 원칙).
+
+### 19-2) 설정
+
+```json
+"csn": {
+  "<csn>": {
+    "enabled": true,
+    "readyWatch": { "enabled": true, "intervalMin": 5 }
+  }
+}
+```
+
+- `readyWatch.enabled`가 true이고 `intervalMin`이 1 이상인 CSN만 대상이다. CSN 항목 자체의 `enabled`가 false면 대상에서 제외된다.
+- 태스크는 5분마다 깨어나지만, 실제 조회는 CSN별 `intervalMin`과 상태 파일의 `lastPollUtc`로 기한을 판정한다 — 간격이 15분인 CSN은 15분에 한 번만 조회한다.
+
+### 19-3) 구성
+
+| 파일 | 역할 |
+|---|---|
+| `scripts/gissue/watch-ready-issues.ps1` | 감지기 본체. 조회·기동·기록의 실행 |
+| `scripts/gissue/lib/ready-watch.ps1` | 판정 정본(대상 선정·기한·후보·실패 알림) — 순수 함수 |
+| `scripts/gissue/register-ready-watch-task.ps1` | `GIIP_ReadyWatch` 작업 등록(5분 반복, 멱등, -Unregister) |
+| `scripts/gissue/tests/test-ready-watch.ps1` | 판정 회귀 테스트(네트워크 없음) |
+
+### 19-4) 동작
+
+1. 실행 락(`logs/ready-watch.lock`, 150분 초과 시 회수)으로 틱 겹침을 막는다. 태스크의 `MultipleInstances=IgnoreNew`와 이중 구조다.
+2. 기한이 된 CSN마다 `list-issues.js --csn <n> --status PENDING,READY --json`으로 조회한다.
+3. 후보 = 상태가 PENDING/READY이고 응답 cSn이 대상 CSN과 일치하며, 자동 감지([OPS] 무소식) 제목이 아니고, **같은 상태로 이미 트리거한 적이 없는** 행. 상태가 바뀐 행은 다시 깨운다.
+4. 후보를 isn 오름차순으로 1건씩 `run-gissue-claude.ps1 -OnlyCsn <n> -OnlyIsn <isn>`으로 동기 실행하고, 출력의 `[ONLYISN]`/`[ONLYISN-SKIP] reason=` 표식을 결과로 상태 파일(`logs/ready-watch-state.json`)에 기록한다. 표식이 없으면 UNKNOWN으로 기록하고 재트리거를 막는다(핫루프 방지).
+5. 조회 목록에서 사라진 isn의 트리거 기록은 정리한다.
+6. 로그는 `logs/ready-watch-YYYYMMDD.log`에 남는다.
+
+### 19-5) 시작 실패의 가시화 (giip 7778 교훈)
+
+- 조회 실패(SK 미등록·AK 확보 실패·네트워크)는 로그의 `[READY-WATCH][ERROR]` + 종료코드 1 + 상태의 연속 실패 카운터로 남는다. **조용히 죽지 않는다.**
+- 연속 실패가 임계(기본 3회)에 닿으면, 등록 스크립트에 `-OpsCsn`을 준 경우 그 CSN에 에피소드 이슈(`[READY-WATCH] gissue 폴링 감지기 조회 실패 감지`)를 1건 등록한다(`lib/liveness-ops-issue.js`의 find/register 재사용 — 열린 에피소드가 있으면 중복 등록하지 않는다). 조회가 회복되면 에피소드에 회복 코멘트를 달고 DONE으로 닫는다.
+- 에피소드 이슈는 작업 큐에 들어갈 수 있는 일반 이슈다 — 자동 감지 기록([OPS] 무소식)과 달리 "감지기 설비를 고치는 일" 자체가 실작업이기 때문이다. 단, 감시 대상 CSN과 ops CSN이 같아도 감지기가 자기 에피소드를 깨우지는 않는다(후보 선정에서 에피소드 제목을 정확 일치로 제외).
+
+### 19-6) 테스트
+
+- `scripts/gissue/tests/test-ready-watch.ps1` — 대상 선정(설정 없음·비활성·간격 0 제외), 기한 판정, 후보 선정([OPS] 제외·타 CSN 행 제외·동일 상태 재트리거 금지·상태 전이 시 재트리거), 실패 알림 판정을 네트워크 없이 검증한다.
+
 ## 머지 집합 디스크 캐시 (gh-cache) — gh 중복 호출 제거
 
 > **2026-12-08 갱신**: 머지판정은 giip 7881(커밋 9f62c5e)에서 이미 git(`lib/git-merged-branches.mjs`)으로 바뀌었고, 같은 날 사용자 지시로 스케줄러의 gh 가 전면 제거됐다.

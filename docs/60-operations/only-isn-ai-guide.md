@@ -68,6 +68,8 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 3. **SKIP은 실패가 아니다**: `[ONLYISN-SKIP]`은 "게이트가 일한 결과"다. 감지기는 SKIP 사유를 기록하고, `NEEDS_DECISION`이면 사람에게 올리고, `IN_PROGRESS_ACTIVE`면 다음 폴링에서 상태만 확인한다. 같은 isn에 대한 재트리거는 상태가 바뀐 뒤에만 한다.
 4. **실행 이력으로 대조**: 지정 실행은 tKVS `scheduler_run_history`에 `trigger='onlyisn'`, `onlyIsn=<n>`으로 남는다(사양서 §18-6). "트리거했는데 돌았는가"는 이 이력과 이슈 코멘트로 확인하라 — 감지기의 자체 로그만으로 단정하지 마라.
 
+**정본 구현**: 이 레포에는 위 규칙을 구현한 감지기가 이미 있다 — `scripts/gissue/watch-ready-issues.ps1`(등록: `register-ready-watch-task.ps1`, 판정: `lib/ready-watch.ps1`). 대상 CSN과 간격은 코드가 아니라 `csn-projects.json`의 CSN 항목 `readyWatch` 설정으로 정한다(사양서 §19). 새 감지기를 따로 만들지 말고 이 구현에 설정을 추가하라.
+
 ## 5. 금지 사항
 
 - ❌ 게이트를 우회하려고 이슈 상태를 임의로 바꾸거나(예: NEEDS_DECISION을 READY로 되돌리기) 제목을 고쳐서 지정하기.
