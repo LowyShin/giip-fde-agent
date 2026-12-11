@@ -6,9 +6,15 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-11**
+**기준일 (as of): 2026-12-12**
 
 ---
+
+## 2026-12-12 — CQE 체크의 큐 출처를 주입 가능하게 하고 조회 CSN 과 인증 CSN 을 분리 (giip 8042)
+- `scripts/cqe/check-ready-and-launch.ps1` 이 "처리할 건" 판정 출처를 **주입 가능**하게 바꿨다. 기본 큐 제공자 `scripts/cqe/get-issue-queue.ps1`(신규)는 정본 저장소의 `list-issues.js --queue`(giipfaw API 경유)를 호출해 JSON 배열을 내준다 — DB 직접접근이 없는 배포 대상에서 그대로 동작하고, 정본 러너가 쓰는 큐와 같은 정렬 계약이다. DB 직접조회 큐를 쓰는 배치는 `-QueueProvider` 경로만 바꿔서 끼워 넣는다(체크 스크립트 수정 없음).
+- `list-issues.js` 에 `--auth-csn <M>` 을 신설했다 — **조회 대상 CSN**과 **인증에 쓸 계정의 CSN**을 분리한다. 기본값이 같아 기존 호출은 그대로 동작한다. 대상 CSN 전용 SK 가 호스트 계정 파일에 없어도 sysadmin 계정 키로 그 CSN 을 조회할 수 있다(2026-12-12 실측: sysadmin 계정 키로 다른 CSN 을 조회하면 응답의 `cSn` 이 요청값과 일치했다).
+- 판정 출력에 **ASCII 판정 코드**(`LOCKED`/`NO_QUEUE`/`QUEUE_OK`/`ALREADY_RUNNING`/`WOULD_LAUNCH`/`LAUNCHED`/`ERROR`)를 붙였다. CQE 실행 로그가 정본 기록인데, 메시지 본문의 한글은 실행 환경 코드페이지에 따라 `?` 로 깨질 수 있어 기계 판정 근거로 쓸 수 없기 때문이다. `list-issues.js` 의 SK 미등록 오류도 `[SK_NOT_FOUND]` 코드를 갖는다.
+- 러너 실행 여부 판정도 `-RunnerRunningProbe` 로 주입 가능하게 했다(기본은 CIM 직접 조회). 회귀 테스트는 `scripts/gissue/tests/test-ready-check.ps1`(31건) — 파라미터 게이트·빈 큐/처리할 건 분기·러너 실행 중 분기·조회 실패 종료코드·`--auth-csn` 분기를 격리 환경에서 검증한다.
 
 ## 2026-12-11 — 짧은 간격 CQE 체크 신설 (giip 8042)
 - CQE 반복 실행(예: 5분)이 대상 CSN의 스케줄러 큐를 확인해, 처리할 건이 있고 스케줄러가 실행 중이 아니면 그 CSN의 스케줄러 정규 실행(`-OnlyCsn`)을 기동하는 체크 스크립트 `scripts/cqe/check-ready-and-launch.ps1`을 추가했다. 처리할 건이 없으면 아무것도 하지 않는다.

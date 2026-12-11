@@ -19,6 +19,17 @@
 //   node list-issues.js --csn <N> --status PENDING[,READY,IN_PROGRESS] [--min-age-minutes <N>] [--json]
 //   node list-issues.js --csn <N> --status REVIEW --hours-back <N>   # [H] 최근 코멘트 재검증용
 //   node list-issues.js --csn <N> --queue --json                     # 스케줄러 우선순위 큐(아래)
+//   node list-issues.js --csn <N> --auth-csn <M> ...                 # 인증은 M 의 SK 로, 조회는 N (아래)
+//
+// --auth-csn (giip 8042): **조회 대상 CSN**과 **인증에 쓸 계정의 CSN**을 분리한다.
+//   기본값은 --csn 과 같아서 기존 호출은 그대로 동작한다(하위 호환).
+//   왜 필요한가: 계정 파일에 대상 CSN 의 SK 가 없어 `list-issues.js --csn <대상 CSN>` 는
+//   "매칭되는 sk 를 찾지 못했습니다" 로 죽는다. 그런데 sysadmin(uLevel>=99) 계정의 SK 로는
+//   /api/giipIssues 가 다른 CSN 의 이슈를 그대로 돌려준다 — **조회 CSN 과 인증 CSN 을 분리**하면
+//   대상 CSN 전용 SK 가 없어도 그 CSN 의 큐를 조회할 수 있다.
+//   실측(2026-12-12, host): sysadmin 계정 SK 로 다른 CSN 을 조회하면 200 + 그 CSN 의
+//   이슈가 그대로 온다. 응답의 cSn 은 **요청값이 아니라 서버가
+//   돌려준 값**이라, 클램프 응답과 진짜 빈 큐를 구분할 수 있다.
 //
 // 출력(기본): 한 줄에 하나, "isn=<n> status=<s> age=<분|?> title=<제목>"
 // 출력(--json): [{isn, status, ageMinutes, title, cSn}, ...]
@@ -78,6 +89,9 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const CSN = args.csn;
+// 인증에 쓸 계정의 CSN — 기본은 조회 대상과 같다(기존 동작 그대로).
+// 다르면 sysadmin 계정의 SK 로 다른 CSN 을 조회할 수 있다(giip 8042, --auth-csn).
+const AUTH_CSN = args['auth-csn'] || CSN;
 const API_BASE = args['api-base'] || 'https://giipfaw.azurewebsites.net/api';
 const SCRIPT_DIR = __dirname;
 const ACCOUNTS_FILE = args['accounts-file'] || path.join(SCRIPT_DIR, '..', '..', 'slack-bot', '.secrets', 'giip-accounts.json');
@@ -106,7 +120,7 @@ const AUTO_OPS_TITLE_PREFIX = OPS_ISSUE_TITLE_SOURCE.autoOpsTitlePrefix;
 // process.exit(2) 로 죽지 않게 하기 위해서다(rule 42 — 검사기가 0건을 보고 PASS 하지 않도록).
 function validateArgs() {
   if (!CSN || (!QUEUE_MODE && !STATUSES.length)) {
-    console.error('사용법: node list-issues.js --csn <N> (--status PENDING[,READY,...] [--min-age-minutes <N>] [--hours-back <N>] | --queue) [--json]');
+    console.error('사용법: node list-issues.js --csn <N> (--status PENDING[,READY,...] [--min-age-minutes <N>] [--hours-back <N>] | --queue) [--json] [--auth-csn <M>]');
     process.exit(2);
   }
 }
@@ -117,8 +131,23 @@ function resolveSk(csn) {
   const channels = Object.values(data.channels || {});
   const defaultEntry = data.default ? [data.default] : [];
   const match = [...channels, ...defaultEntry].find((c) => String(c.csn) === String(csn));
-  if (!match || !match.sk) throw new Error(`csn ${csn} 에 매칭되는 sk 를 찾지 못했습니다 (${ACCOUNTS_FILE})`);
+  // [SK_NOT_FOUND] 는 **기계 판정용 ASCII 코드**다 — 메시지 본문(한글)은 호출 환경의
+  // 코드페이지에 따라 '?' 로 깨질 수 있지만 이 코드는 항상 살아남는다(giip 8042 회귀 테스트).
+  if (!match || !match.sk) throw new Error(`[SK_NOT_FOUND] csn ${csn} 에 매칭되는 sk 를 찾지 못했습니다 (${ACCOUNTS_FILE})`);
   return match.sk;
+}
+
+// 인증 SK 를 고른다 — 조회 대상(CSN)이 아니라 **인증 CSN(AUTH_CSN)** 의 계정을 쓴다.
+// 둘이 다르면 sysadmin 계정으로 다른 CSN 을 조회할 수 있다(giip 8042).
+function resolveAuthSk() {
+  try {
+    return resolveSk(AUTH_CSN);
+  } catch (e) {
+    if (String(AUTH_CSN) !== String(CSN)) {
+      throw new Error(`${e.message} — 조회 대상 csn=${CSN} 과 인증 csn=${AUTH_CSN} 을 분리했다면, 계정 파일에 csn ${AUTH_CSN} 의 sk 가 있어야 합니다`);
+    }
+    throw e;
+  }
 }
 
 function httpGet(url, headers) {
@@ -209,7 +238,7 @@ function isAutoDetectionOpsTitle(title) {
 }
 
 async function runQueue() {
-  const sk = resolveSk(CSN);
+  const sk = resolveAuthSk();
   const rows = [];
   for (const spec of QUEUE_SPEC) {
     const url = `${API_BASE}/giipIssues?csn=${encodeURIComponent(CSN)}&status=${encodeURIComponent(spec.status)}`;
@@ -304,7 +333,7 @@ async function runQueue() {
 async function main() {
   validateArgs();
   if (QUEUE_MODE) { await runQueue(); return; }
-  const sk = resolveSk(CSN);
+  const sk = resolveAuthSk();
   const results = [];
   for (const status of STATUSES) {
     const url = `${API_BASE}/giipIssues?csn=${encodeURIComponent(CSN)}&status=${encodeURIComponent(status)}`;
@@ -364,4 +393,4 @@ if (require.main === module) {
 //   isAutoDetectionOpsTitle — 순수 판정 함수(제외 대상 판정)
 //   AUTO_OPS_TITLE_PREFIX  — 판정 기준 문자열(커플링 검증 대상)
 //   main / runQueue        — 회귀 테스트가 전송 계층만 바꿔 실제로 돌릴 수 있게 공개
-module.exports = { isAutoDetectionOpsTitle, AUTO_OPS_TITLE_PREFIX, main, runQueue };
+module.exports = { isAutoDetectionOpsTitle, AUTO_OPS_TITLE_PREFIX, main, runQueue, resolveSk, resolveAuthSk };
