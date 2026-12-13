@@ -638,13 +638,14 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 - 트리거: CQE 반복 등록(주기 5분)이 `scripts/cqe/check-ready-and-launch.ps1`을 실행한다.
 - 대상 CSN은 코드가 아니라 **CQE 등록 파라미터**(`-TargetCsn` 또는 환경변수 `GISSUE_READY_CHECK_CSN`)로 주입한다. 스크립트에 CSN 번호를 하드코딩하지 않으며, 같은 스크립트를 어떤 CSN에도 등록할 수 있다. 같은 사실을 두 곳에서 관리하지 않기 위해, 대상·주기의 정본은 CQE 등록 하나다.
 - 체크아웃 경로는 `-RepoRoot` 또는 환경변수 `GISSUE_REPO_ROOT`로 주입한다. 이 경로가 가리키는 곳에서 **러너**(`run-gissue-claude.ps1`)를 찾는다.
+- 배치 원칙: 이 레포의 스크립트는 **공통 템플릿**이다. 실제 호스트에 배치할 때는 스크립트를 **주 사용 레포**(그 호스트에서 실제로 도는 러너가 있는 레포)에 복사해 쓰고, 큐 조회 출처 같은 환경 고유 부분은 복사본에서 그 레포 기준으로 맞춘다 — 이 체크에서는 아래의 큐 제공자 주입(`-QueueProvider`)이 그 맞춤 지점이다. 공통 레포에는 호스트 맞춤 개조를 넣지 않는다 (2026-12-13 사용자 확정). 호스트 실측에서 템플릿의 큐 조회 방식이 라이브 러너의 큐 구현과 달라 등록이 차단된 것이 계기다 — 판정 출처는 실제로 도는 러너와 단일이어야 한다.
 - **조회 CSN 과 인증 CSN 을 분리**한다 — `-AuthCsn`(환경변수 `GISSUE_READY_CHECK_AUTH_CSN`, 기본 = `-TargetCsn`). 대상 CSN 전용 SK 가 호스트 계정 파일에 없어도, sysadmin 계정의 SK 로 그 CSN 을 조회할 수 있다. 근거: `/api/giipIssues` 는 sysadmin(uLevel>=99) 계정의 키로 다른 CSN 의 이슈를 그대로 돌려준다(2026-12-12 실측 — sysadmin 계정 키로 다른 CSN 을 조회하면 응답의 `cSn` 이 **요청값과 일치**했다). `list-issues.js --auth-csn <M>` 이 이 분기를 구현한다(기본값이 같아 기존 호출은 그대로 동작).
 - **큐 제공자 주입** — `-QueueProvider`(기본: 이 스크립트와 같은 폴더의 `scripts/cqe/get-issue-queue.ps1`). 제공자는 `-TargetCsn`/`-AuthCsn`을 받아 **JSON 배열만 표준출력**에 내고, 종료코드 0(성공·빈 큐 포함)/1(실패)로 신호한다. DB 직접조회 큐를 쓰는 배치는 이 경로만 바꿔서 끼워 넣는다 — 체크 스크립트는 수정하지 않는다.
 - **러너 실행 여부 판정 주입** — `-RunnerRunningProbe`(선택). 기본은 이 스크립트가 CIM 으로 직접 조회한다. 주면 그 스크립트가 **러너 PID** 를 표준출력에 낸다(출력 없음 = 실행 중 아님).
 
 ### 19-2 동작
 1. 체크 단기 락(10분 미만이면 이번 체크를 건너뜀) — CQE 반복이 겹쳐도 같은 판정을 두 번 실행하지 않는다.
-2. 큐 제공자를 호출해 대상 CSN의 스케줄러 우선순위 큐를 조회한다(기본 제공자 = `get-issue-queue.ps1` → `list-issues.js --csn <대상> --auth-csn <인증> --queue --json`). 0건이면 아무것도 하지 않는다.
+2. 큐 제공자를 호출해 대상 CSN의 스케줄러 우선순위 큐를 조회한다(기본 제공자 = `get-issue-queue.ps1` → `list-issues.js --csn <대상> --auth-csn <인증> --queue --json`). 0건이면 아무것도 하지 않는다. 주 사용 레포에 복사한 배치본에서는 그 레포 러너의 큐 구현을 제공자로 끼운다(§19-1 배치 원칙).
 3. 스케줄러(run-gissue-claude.ps1)가 이미 실행 중이면 새로 기동하지 않는다(호스트 단일 인스턴스; 러너의 CSN 락이 최종 방어선).
 4. 처리할 건이 있고 실행 중이 아니면 `run-gissue-claude.ps1 -OnlyCsn <대상>`을 분리 실행으로 기동한다.
 
