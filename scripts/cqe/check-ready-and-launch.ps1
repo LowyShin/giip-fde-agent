@@ -15,7 +15,9 @@
 #
 # 중복 기동 방지:
 #   1) 체크 자체의 단기 락 — CQE 반복이 겹쳐도 같은 판정을 두 번 실행하지 않는다.
-#   2) 기동 전 스케줄러 실행 여부 확인 — 실행 중이면 새로 기동하지 않는다(단일 인스턴스).
+#   2) 기동 전 **그 CSN**의 처리 여부 확인 — CSN 락 파일(PID 생존) + -OnlyCsn 실행 여부로
+#      판정한다. 시간별 러너는 사실상 상시 살아 있어 호스트 전체를 기준으로 보면 이 체크가
+#      영영 기동하지 못한다(2026-12-11 실측). 러너의 CSN 락이 최종 방어선이다.
 #   3) "처리할 건" 판정은 **큐 제공자**가 한다(아래). 기본 제공자는 정본 저장소의
 #      get-issue-queue.ps1 → list-issues.js --queue (API 경유). 이 큐는 신선한
 #      IN_PROGRESS(claim 중)와 [OPS]를 제외하고 NEEDS_DECISION은 큐 상태가 아니므로,
@@ -31,10 +33,11 @@
 #   -QueueProvider 큐 제공자 .ps1 경로(선택, 기본 = 이 스크립트와 같은 폴더의
 #               get-issue-queue.ps1). 다른 출처(예: DB 직접조회 큐)를 쓰는 배치는 이 경로만
 #               바꿔서 끼워 넣는다 — 이 체크 스크립트는 수정하지 않는다.
-#   -RunnerRunningProbe 러너 실행 여부 판정 .ps1 경로(선택). 기본은 이 스크립트가 직접
-#               CIM 으로 조회한다. 주면 그 스크립트가 **러너 PID 를 표준출력**에 낸다(없으면
-#               아무것도 안 낸다 = 실행 중 아님). 호스트마다 "러너가 돌고 있는지"를 보는
-#               방법이 다를 때(예: 락 파일 기준) 이 경로로 갈아 끼운다.
+#   -RunnerRunningProbe 러너 실행 여부 판정 .ps1 경로(선택). 기본 판정은 CSN 단위다 —
+#               CSN 락 파일의 PID 생존 + 명령줄에 -OnlyCsn <대상> 이 있는 러너 프로세스.
+#               주면 그 스크립트가 **러너 PID 를 표준출력**에 낸다(없으면 아무것도 안 낸다 =
+#               실행 중 아님). 호스트마다 "러너가 돌고 있는지"를 보는 방법이 다를 때 이
+#               경로로 갈아 끼운다.
 #   둘 중 하나라도 없으면 오류를 출력하고 종료코드 1로 끝낸다(시작 실패를 숨기지 않는다).
 #
 # 종료코드: 정상(기동/무기동 포함) = 0, 조회 실패·파라미터 없음 = 1.
@@ -114,12 +117,20 @@ try {
         try { $parsed = $json | ConvertFrom-Json } catch { $parsed = $null }
         if ($null -ne $parsed) { $queue = @($parsed) }
     }
-    if ($queue.Count -eq 0) {
-        Say "NO_QUEUE csn=$TargetCsn 처리할 건이 없습니다 — 기동하지 않습니다."
+    # 기동 트리거는 신규 작업 상태만이다 — REVIEW/TESTED 재검증 백로그는 시간별 회차의
+    # 몫이라, 백로그만으로 기동하면 시간별 주기가 사실상 5분 주기로 바뀐다 (giip 8042).
+    $triggerStatuses = @('READY', 'STALE_IN_PROGRESS', 'PENDING')
+    $triggerQueue = @($queue | Where-Object { $triggerStatuses -contains "$($_.status)".ToUpper() })
+    if ($triggerQueue.Count -eq 0) {
+        if ($queue.Count -gt 0) {
+            Say "NO_QUEUE csn=$TargetCsn 기동 대상 상태(READY/PENDING/STALE_IN_PROGRESS)가 없습니다 — 재검증 백로그 $($queue.Count)건만 있어 기동하지 않습니다."
+        } else {
+            Say "NO_QUEUE csn=$TargetCsn 처리할 건이 없습니다 — 기동하지 않습니다."
+        }
         exit 0
     }
-    $first = $queue[0]
-    Say "QUEUE_OK csn=$TargetCsn count=$($queue.Count) first_isn=$($first.isn) status=$($first.status)"
+    $first = $triggerQueue[0]
+    Say "QUEUE_OK csn=$TargetCsn count=$($triggerQueue.Count) first_isn=$($first.isn) status=$($first.status)"
 
     # ── 3) 스케줄러 실행 중 확인 (단일 인스턴스) ───────────────────────────
     $runningPid = 0
@@ -144,13 +155,27 @@ try {
         if ($probeText -match '(\d+)') { $parsedPid = [int]$Matches[1] }
         $runningPid = $parsedPid
     } else {
-        try {
-            $running = Get-CimInstance Win32_Process -ErrorAction Stop |
-                Where-Object { $_.CommandLine -and $_.CommandLine -match 'run-gissue-claude\.ps1' -and $_.ProcessId -ne $PID } |
-                Select-Object -First 1
-            if ($running) { $runningPid = [int]$running.ProcessId }
-        } catch {
-            Say "WARN: 실행 중 프로세스를 확인하지 못했습니다($($_.Exception.Message)) — 러너 락이 최종 방어선입니다."
+        # 기본 판정은 CSN 단위다: ① 러너의 CSN 락 파일(<gissueDir>/logs/gissue_csn<csn>.lock)의
+        # PID 생존, ② 명령줄에 -OnlyCsn <대상> 이 있는 러너 프로세스. 시간별 러너(전 CSN 대상)가
+        # 살아 있다는 이유만으로는 막지 않는다 — 그 러너가 이 CSN 을 처리 중이면 ①이 잡는다.
+        $csnLock = Join-Path (Join-Path $gissueDir 'logs') "gissue_csn$TargetCsn.lock"
+        if (Test-Path -LiteralPath $csnLock) {
+            $lockPid = 0
+            try {
+                $lockRaw = (Get-Content -LiteralPath $csnLock -Raw -ErrorAction Stop).Trim()
+                if ($lockRaw -match '^\d+$') { $lockPid = [int]$lockRaw }
+            } catch { $lockPid = 0 }
+            if ($lockPid -gt 0 -and (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) { $runningPid = $lockPid }
+        }
+        if ($runningPid -eq 0) {
+            try {
+                $running = Get-CimInstance Win32_Process -ErrorAction Stop |
+                    Where-Object { $_.CommandLine -and $_.CommandLine -match 'run-gissue-claude\.ps1' -and $_.CommandLine -match ('-OnlyCsn\s+{0}(\s|$)' -f $TargetCsn) -and $_.ProcessId -ne $PID } |
+                    Select-Object -First 1
+                if ($running) { $runningPid = [int]$running.ProcessId }
+            } catch {
+                Say "WARN: 실행 중 프로세스를 확인하지 못했습니다($($_.Exception.Message)) — 러너 락이 최종 방어선입니다."
+            }
         }
     }
     if ($runningPid -gt 0) {
