@@ -645,8 +645,8 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 
 ### 19-2 동작
 1. 체크 단기 락(10분 미만이면 이번 체크를 건너뜀) — CQE 반복이 겹쳐도 같은 판정을 두 번 실행하지 않는다.
-2. 큐 제공자를 호출해 대상 CSN의 스케줄러 우선순위 큐를 조회한다(기본 제공자 = `get-issue-queue.ps1` → `list-issues.js --csn <대상> --auth-csn <인증> --queue --json`). 0건이면 아무것도 하지 않는다. 주 사용 레포에 복사한 배치본에서는 그 레포 러너의 큐 구현을 제공자로 끼운다(§19-1 배치 원칙).
-3. 스케줄러(run-gissue-claude.ps1)가 이미 실행 중이면 새로 기동하지 않는다(호스트 단일 인스턴스; 러너의 CSN 락이 최종 방어선).
+2. 큐 제공자를 호출해 대상 CSN의 스케줄러 우선순위 큐를 조회한다(기본 제공자 = `get-issue-queue.ps1` → `list-issues.js --csn <대상> --auth-csn <인증> --queue --json`). **기동 트리거는 신규 작업 상태(READY·PENDING·STALE_IN_PROGRESS)만**이다 — REVIEW·TESTED 재검증 백로그만 있으면 기동하지 않는다(백로그만으로 기동하면 시간별 주기가 사실상 체크 주기로 바뀐다). 기동 대상이 0건이면 아무것도 하지 않는다. 주 사용 레포에 복사한 배치본에서는 그 레포 러너의 큐 구현을 제공자로 끼운다(§19-1 배치 원칙).
+3. **그 CSN**이 이미 처리 중이면 새로 기동하지 않는다 — 판정은 CSN 단위다: 러너의 CSN 락 파일(`scripts/gissue/logs/gissue_csn<대상>.lock`)의 PID 생존 + 명령줄에 `-OnlyCsn <대상>`이 있는 러너 프로세스. 시간별 러너(전 CSN 대상)는 사실상 상시 살아 있어, 호스트 전체를 기준으로 보면 이 체크가 영영 기동하지 못한다(2026-12-11 실측). 러너의 CSN 락이 최종 방어선이다.
 4. 처리할 건이 있고 실행 중이 아니면 `run-gissue-claude.ps1 -OnlyCsn <대상>`을 분리 실행으로 기동한다.
 
 판정 결과는 `[READY-CHECK]` 접두사 + **ASCII 판정 코드**로 표준출력에 남긴다 — CQE 실행 로그가 정본 기록이다:
@@ -658,7 +658,7 @@ powershell.exe -File "<REPO_ROOT>/scripts/gissue/run-gissue-claude.ps1" -DryRun 
 
 ### 19-4 중복 방지와 claim 제외
 - "처리할 건" 판정이 스케줄러 자신의 큐라서, 신선한 IN_PROGRESS(claim 중)와 [OPS] 건은 큐에 없어 기동을 유발하지 않고, NEEDS_DECISION은 큐 상태가 아니다.
-- 체크 락 + 실행 중 확인 + 러너 락의 3중 구조로 같은 이슈가 중복 실행되지 않는다.
+- 체크 락 + CSN 단위 실행 중 확인 + 러너 락의 3중 구조로 같은 이슈가 중복 실행되지 않는다.
 
 ### 19-5 실패 가시화
 - 파라미터 없음·체크아웃 없음·러너 파일 없음·큐 제공자 파일 없음·큐 조회 실패(SK/AK 포함)는 `[READY-CHECK] ERROR` 출력과 종료코드 1로 남는다. CQE 실행 로그가 정본 기록이다 — 조용히 죽지 않는다.

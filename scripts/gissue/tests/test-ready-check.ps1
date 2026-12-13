@@ -44,6 +44,8 @@ try {
 param([string]$TargetCsn = '', [string]$AuthCsn = '')
 if ($TargetCsn -eq '1') { Write-Output '[]'; exit 0 }
 if ($TargetCsn -eq '2') { Write-Output '[{"isn":4242,"status":"READY","elapsedMin":3,"title":"t","cSn":2}]'; exit 0 }
+if ($TargetCsn -eq '4') { Write-Output '[{"isn":5555,"status":"REVIEW","elapsedMin":9,"title":"t","cSn":4}]'; exit 0 }
+if ($TargetCsn -eq '5') { Write-Output '[{"isn":5555,"status":"REVIEW","elapsedMin":9,"title":"t","cSn":5},{"isn":6666,"status":"READY","elapsedMin":1,"title":"t","cSn":5}]'; exit 0 }
 Write-Error 'stub provider failure' -ErrorAction Continue
 exit 1
 '@ | Set-Content -LiteralPath $stubProvider -Encoding UTF8
@@ -115,6 +117,38 @@ exit 0
     Assert-True ($srcCheck -match "QueueProvider = \(Join-Path \`$PSScriptRoot 'get-issue-queue\.ps1'\)") '체크 스크립트가 기본 제공자를 자기 폴더에서 찾는다'
     Assert-True ($srcCheck -match '-AuthCsn') '체크 스크립트가 -AuthCsn 을 받는다'
     Assert-True ($srcCheck -notmatch '70445') '체크 스크립트에 CSN 번호 하드코딩 없음'
+
+    Write-Host '== 기동 트리거는 신규 작업 상태만 (재검증 백로그 제외) =='
+    $r = Invoke-Check @('-TargetCsn', '4', '-RepoRoot', $fakeRepo, '-QueueProvider', $stubProvider, '-RunnerRunningProbe', $stubProbe, '-DryRun')
+    Assert-Eq $r.Code 0 '재검증 백로그만 있으면 종료코드 0'
+    Assert-True ($r.Out -match 'NO_QUEUE') '재검증 백로그만 있으면 NO_QUEUE 출력'
+    Assert-True ($r.Out -notmatch 'WOULD_LAUNCH') '재검증 백로그만 있으면 기동 판정을 하지 않음'
+    $r = Invoke-Check @('-TargetCsn', '5', '-RepoRoot', $fakeRepo, '-QueueProvider', $stubProvider, '-RunnerRunningProbe', $stubProbe, '-DryRun')
+    Assert-Eq $r.Code 0 '백로그+READY 혼합이면 종료코드 0'
+    Assert-True ($r.Out -match 'QUEUE_OK .*count=1') '기동 건수는 READY 만 센다'
+    Assert-True ($r.Out -match 'first_isn=6666') '첫 기동 건은 READY 건이다'
+    Assert-True ($r.Out -match 'WOULD_LAUNCH') 'READY 가 있으면 기동 판정(WOULD_LAUNCH) 출력'
+
+    Write-Host '== 기본 실행 판정은 CSN 단위 (CSN 락 파일) =='
+    $fakeLogs = Join-Path $fakeRepo 'scripts/gissue/logs'
+    New-Item -ItemType Directory -Path $fakeLogs -Force | Out-Null
+    $spArgs = @{}
+    if ($env:OS -eq 'Windows_NT') { $spArgs['WindowStyle'] = 'Hidden' }
+    $sleeper = Start-Process -FilePath 'powershell' -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru @spArgs
+    try {
+        Set-Content -LiteralPath (Join-Path $fakeLogs 'gissue_csn2.lock') -Value "$($sleeper.Id)" -Encoding ASCII
+        $r = Invoke-Check @('-TargetCsn', '2', '-RepoRoot', $fakeRepo, '-QueueProvider', $stubProvider, '-DryRun')
+        Assert-Eq $r.Code 0 'CSN 락 PID 생존 시 종료코드 0'
+        Assert-True ($r.Out -match 'ALREADY_RUNNING') 'CSN 락 PID 가 살아 있으면 ALREADY_RUNNING 출력'
+        Assert-True ($r.Out -notmatch 'WOULD_LAUNCH') 'CSN 락 PID 가 살아 있으면 기동 판정을 하지 않음'
+        Set-Content -LiteralPath (Join-Path $fakeLogs 'gissue_csn2.lock') -Value '999999' -Encoding ASCII
+        $r = Invoke-Check @('-TargetCsn', '2', '-RepoRoot', $fakeRepo, '-QueueProvider', $stubProvider, '-DryRun')
+        Assert-Eq $r.Code 0 'CSN 락 PID 사망 시 종료코드 0'
+        Assert-True ($r.Out -match 'WOULD_LAUNCH') 'CSN 락 PID 가 죽어 있으면 기동 판정(WOULD_LAUNCH) 출력'
+    } finally {
+        Stop-Process -Id $sleeper.Id -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $fakeLogs 'gissue_csn2.lock') -Force -ErrorAction SilentlyContinue
+    }
 
     Write-Host '== list-issues.js: 조회 CSN 과 인증 CSN 분리 (--auth-csn) =='
     $apiBase = 'http://127.0.0.1:1'
