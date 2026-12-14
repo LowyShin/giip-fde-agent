@@ -2,14 +2,14 @@
 #
 # 왜 필요한가:
 #   실행 이력(tSchedulerAgentRun.summary)에 "종료 상태 한 줄"만 남으면 사후에 답할 수 없는 것이 남는다 —
-#   (a) 이 실행이 어느 코드로 돌았는가(HEAD) (b) 어떤 엔진 경로였나(gair/종전/폴백 사유)
+#   (a) 이 실행이 어느 코드로 돌았는가(HEAD) (b) 어떤 엔진 경로였나(gair 실행/실패 사유)
 #   (c) 기록 호출 자체가 실패했나. 특히 (c) 는 **"기록이 없음"과 "기록 실패"가 구분되지 않는** 상태라
 #   조용한 실패로 남는다(사양서 "근본 원인"이 바로 그 실패였다).
 #   → 줄 파싱·집계·문구 조립을 순수 함수로 두고 여기서 검증한다(네트워크·파일 없음).
 #
 # 검증 항목:
 #   A. 마커 판정 — [REPO-MAINT][GAIR] 와 [GAIR] 의 포함 관계(정비 쪽 우선) 등
-#   B. 집계 — 호출 지점별 카운트와 폴백 사유
+#   B. 집계 — 호출 지점별 카운트와 실패 사유
 #   C. 요약 문구 — 엔진 경로 요약 / 최종 summary 조립 / 길이 제한
 #   D. 기록 호출 실패 추출 — 잡이 실제로 남기는 표식 형식
 #   E. 러너 소스 배치 — 집계·요약이 실제 러너에 배선돼 있는가
@@ -37,60 +37,55 @@ function Assert-Eq($actual, $expected, $name) {
 . $libFile
 
 # ── A. 마커 판정 ─────────────────────────────────────────────────────────────────
-Assert-Eq (Get-GissueEngineLineKind -Line '[REPO-MAINT][GAIR] AK 파생 성공 — 정비 세션 엔진은 gair 경유(모델 미고정)') 'maint-probe-ok' 'A-1 정비 프로브 성공'
-Assert-Eq (Get-GissueEngineLineKind -Line '[REPO-MAINT][GAIR] AK 파생 실패 — 기존 MiniMax→Claude 경로로 폴백(fail-soft)') 'maint-probe-fail' 'A-2 정비 프로브 실패'
-Assert-Eq (Get-GissueEngineLineKind -Line '[REPO-MAINT][GAIR] GISSUE_REPO_MAINT_GAIR=0 — gair 경유 끔(기존 MiniMax→Claude 경로)') 'maint-probe-disabled' 'A-3 정비 프로브 끔'
-Assert-Eq (Get-GissueEngineLineKind -Line '[GAIR] CSN 47 AK 파생 성공 — 일반 이슈 세션 엔진은 gair 경유(모델 미고정)') 'issue-probe-ok' 'A-4 일반 프로브 성공'
-Assert-Eq (Get-GissueEngineLineKind -Line '[GAIR] CSN 47 AK 파생 실패 — 기존 MiniMax→Claude 경로로 폴백(fail-soft)') 'issue-probe-fail' 'A-5 일반 프로브 실패'
-Assert-Eq (Get-GissueEngineLineKind -Line '[GAIR] GISSUE_GAIR=0 — 일반 이슈 경로 gair 경유 끔(기존 MiniMax→Claude 경로)') 'issue-probe-disabled' 'A-6 일반 프로브 끔'
-Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] gair 우선 시도 (모델 미고정 — gair 라우터가 선택)') 'path-gair' 'A-7 gair 경로 시도'
-Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] gair 시도 실패(exit=1) → 기존 MiniMax→Claude 경로로 폴백 (fail-soft)') 'path-gair-failed' 'A-8 gair 실패(폴백)'
-Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] MiniMax 우선 시도 (model=MiniMax-M3)') 'path-legacy' 'A-9 종전 경로 선택'
-Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] REVIEW 재검증 — claude(claude-opus-4-8) 강제 기동, MiniMax 시도 건너뜀.') 'path-claude-forced' 'A-10 강제 claude'
-Assert-Eq (Get-GissueEngineLineKind -Line '[ISSUE] isn=123 status=READY 처리 시작') '' 'A-11 마커가 아닌 줄은 빈 결과'
-Assert-Eq (Get-GissueEngineLineKind -Line '') '' 'A-12 빈 줄은 빈 결과'
+# [giip #6268] 엔진 경로가 gair 단독이 된 뒤의 실제 러너 로그 문구를 그대로 쓴다.
+Assert-Eq (Get-GissueEngineLineKind -Line '[REPO-MAINT][GAIR] SK 확보 — 정비 세션 엔진은 gair 경유(모델 미고정)') 'maint-probe-ok' 'A-1 정비 프로브 성공'
+Assert-Eq (Get-GissueEngineLineKind -Line '[REPO-MAINT][GAIR] SK 없음 — giip #6268 gair 단독 경로: 직접 폴백 없이 엔진이 오류로 표면화') 'maint-probe-fail' 'A-2 정비 프로브 실패'
+Assert-Eq (Get-GissueEngineLineKind -Line '[REPO-MAINT][GAIR] GISSUE_REPO_MAINT_GAIR=0 — gair 경유 끔(직접 폴백 경로 없음 — 엔진은 오류로 종료)') 'maint-probe-disabled' 'A-3 정비 프로브 끔'
+Assert-Eq (Get-GissueEngineLineKind -Line '[GAIR] CSN <csn> SK 확보 — 일반 이슈 세션 엔진은 gair 경유(모델 미고정)') 'issue-probe-ok' 'A-4 일반 프로브 성공'
+Assert-Eq (Get-GissueEngineLineKind -Line '[GAIR] CSN <csn> SK 없음 — giip #6268 gair 단독 경로: 직접 폴백 없이 엔진이 오류로 표면화') 'issue-probe-fail' 'A-5 일반 프로브 실패'
+Assert-Eq (Get-GissueEngineLineKind -Line '[GAIR] GISSUE_GAIR=0 — 일반 이슈 경로 gair 경유 끔(직접 폴백 경로 없음 — 엔진은 오류로 종료)') 'issue-probe-disabled' 'A-6 일반 프로브 끔'
+Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] gair 경유 실행 (모델 미고정 — gair 라우터가 선택)') 'path-gair' 'A-7 gair 경로 실행'
+Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] gair 시도 실패(exit=1) — giip #6268 gair 단독 경로: 직접 폴백 없이 오류로 종료') 'path-gair-failed' 'A-8 gair 실패(폴백 없음)'
+Assert-Eq (Get-GissueEngineLineKind -Line '[ENGINE] gair 계획 없음(SK 미확보 또는 gair 비활성) — giip #6268 gair 단독 경로: 직접 폴백 없이 오류로 종료') 'path-gair-failed' 'A-9 gair 계획 없음도 실패로 집계'
+Assert-Eq (Get-GissueEngineLineKind -Line '[ISSUE] isn=123 status=READY 처리 시작') '' 'A-10 마커가 아닌 줄은 빈 결과'
+Assert-Eq (Get-GissueEngineLineKind -Line '') '' 'A-11 빈 줄은 빈 결과'
 
 # ── B. 집계 ─────────────────────────────────────────────────────────────────────
 $marker = New-GissueEnginePathMarker
 $null = Add-GissueEnginePathMarker -Marker $marker -Lines @(
-    '[REPO-MAINT][GAIR] AK 파생 성공 — 정비 세션 엔진은 gair 경유(모델 미고정)',
-    '[GAIR] CSN 47 AK 파생 성공 — 일반 이슈 세션 엔진은 gair 경유(모델 미고정)',
-    '[ENGINE] gair 우선 시도 (모델 미고정 — gair 라우터가 선택)',
-    '[ENGINE] gair 시도 실패(exit=1) → 기존 MiniMax→Claude 경로로 폴백 (fail-soft)',
-    '[ENGINE] MiniMax 우선 시도 (model=MiniMax-M3)',
-    '[ENGINE] REVIEW 재검증 — claude(claude-opus-4-8) 강제 기동, MiniMax 시도 건너뜀.',
-    '[ENGINE] MiniMax 우선 시도 (model=MiniMax-M3)'
+    '[REPO-MAINT][GAIR] SK 확보 — 정비 세션 엔진은 gair 경유(모델 미고정)',
+    '[GAIR] CSN <csn> SK 확보 — 일반 이슈 세션 엔진은 gair 경유(모델 미고정)',
+    '[ENGINE] gair 경유 실행 (모델 미고정 — gair 라우터가 선택)',
+    '[ENGINE] gair 경유 실행 (모델 미고정 — gair 라우터가 선택) — isn=1 REVIEW 상태 — 재검증',
+    '[ENGINE] gair 시도 실패(exit=1) — giip #6268 gair 단독 경로: 직접 폴백 없이 오류로 종료'
 )
-Assert-Eq $marker.Gair 1 'B-1 gair 경로 시도 1건'
+Assert-Eq $marker.Gair 2 'B-1 gair 경로 실행 2건(재검증도 같은 경로다)'
 Assert-Eq $marker.GairFailed 1 'B-2 gair 실패 1건'
-Assert-Eq $marker.Legacy 2 'B-3 종전 경로 2건'
-Assert-Eq $marker.ClaudeForced 1 'B-4 강제 claude 1건'
-Assert-Eq $marker.MaintProbe 'ok' 'B-5 정비 프로브 결과'
-Assert-Eq $marker.IssueProbe 'ok' 'B-6 일반 프로브 결과'
-Assert-Eq $marker.FallbackReasons['gair호출실패'] 1 'B-7 폴백 사유 집계'
+Assert-Eq $marker.MaintProbe 'ok' 'B-3 정비 프로브 결과'
+Assert-Eq $marker.IssueProbe 'ok' 'B-4 일반 프로브 결과'
+Assert-Eq $marker.FallbackReasons['gair호출실패'] 1 'B-5 실패 사유 집계'
 
 # 프로브 실패·끔이 기록되면 결과가 'fail'/'disabled' 로 남는다
 $marker2 = New-GissueEnginePathMarker
-$null = Add-GissueEnginePathMarker -Marker $marker2 -Lines @('[REPO-MAINT][GAIR] AK 파생 실패 — 기존 MiniMax→Claude 경로로 폴백(fail-soft)')
-Assert-Eq $marker2.MaintProbe 'fail' 'B-8 프로브 실패 기록'
+$null = Add-GissueEnginePathMarker -Marker $marker2 -Lines @('[REPO-MAINT][GAIR] SK 없음 — giip #6268 gair 단독 경로: 직접 폴백 없이 엔진이 오류로 표면화')
+Assert-Eq $marker2.MaintProbe 'fail' 'B-6 프로브 실패 기록'
 $marker3 = New-GissueEnginePathMarker
-$null = Add-GissueEnginePathMarker -Marker $marker3 -Lines @('[GAIR] GISSUE_GAIR=0 — 일반 이슈 경로 gair 경유 끔(기존 MiniMax→Claude 경로)')
-Assert-Eq $marker3.IssueProbe 'disabled' 'B-9 프로브 끔 기록'
+$null = Add-GissueEnginePathMarker -Marker $marker3 -Lines @('[GAIR] GISSUE_GAIR=0 — 일반 이슈 경로 gair 경유 끔(직접 폴백 경로 없음 — 엔진은 오류로 종료)')
+Assert-Eq $marker3.IssueProbe 'disabled' 'B-7 프로브 끔 기록'
 
 # 빈 입력은 모든 값이 0
 $marker0 = New-GissueEnginePathMarker
-Assert-Eq $marker0.Gair 0 'B-10 초기값 gair 0'
-Assert-Eq $marker0.Legacy 0 'B-11 초기값 종전 0'
+Assert-Eq $marker0.Gair 0 'B-8 초기값 gair 0'
+Assert-Eq $marker0.GairFailed 0 'B-9 초기값 gair 실패 0'
 
 # ── C. 요약 문구 ─────────────────────────────────────────────────────────────────
 $sum = Format-GissueEnginePathSummary -Marker $marker
-Assert-True ($sum -match 'gair=1') 'C-1 요약에 gair 횟수' "요약=$sum"
+Assert-True ($sum -match 'gair=2') 'C-1 요약에 gair 횟수' "요약=$sum"
 Assert-True ($sum -match '실패=1') 'C-2 요약에 gair 실패 횟수' "요약=$sum"
-Assert-True ($sum -match '종전=2') 'C-3 요약에 종전 경로 횟수' "요약=$sum"
-Assert-True ($sum -match 'claude강제=1') 'C-4 요약에 강제 claude 횟수' "요약=$sum"
-Assert-True ($sum -match '정비=성공') 'C-5 요약에 정비 프로브 결과' "요약=$sum"
-Assert-True ($sum -match '일반=성공') 'C-6 요약에 일반 프로브 결과' "요약=$sum"
-Assert-True ($sum -match '폴백사유') 'C-7 요약에 폴백 사유' "요약=$sum"
+Assert-True ($sum -notmatch '종전=|claude강제=') 'C-3 요약에 사라진 경로 표기가 없다(giip #6268 gair 단독)' "요약=$sum"
+Assert-True ($sum -match '정비=성공') 'C-4 요약에 정비 프로브 결과' "요약=$sum"
+Assert-True ($sum -match '일반=성공') 'C-5 요약에 일반 프로브 결과' "요약=$sum"
+Assert-True ($sum -match '실패사유') 'C-6 요약에 실패 사유' "요약=$sum"
 $sumEmpty = Format-GissueEnginePathSummary -Marker (New-GissueEnginePathMarker)
 Assert-Eq $sumEmpty '엔진경로 기록없음' 'C-8 마커 없으면 "기록없음"(0 을 "문제없음"으로 읽지 않게)'
 $sumNull = Format-GissueEnginePathSummary -Marker $null

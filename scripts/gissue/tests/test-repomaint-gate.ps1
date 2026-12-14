@@ -112,8 +112,9 @@ Check 'H4 대상 0건이면 세션 기동 생략 메시지를 출력한다' ($sr
 Check 'H5 게이트 환경변수 GISSUE_REPO_MAINT_GATE 스위치가 있다' ($src -match 'GISSUE_REPO_MAINT_GATE') ''
 Check 'H6 gair 환경변수 GISSUE_REPO_MAINT_GAIR 스위치가 있다' ($src -match 'GISSUE_REPO_MAINT_GAIR') ''
 Check 'H7 gair 베이스 URL 을 쓴다' ($src -match ([regex]::Escape('https://giipfaw.azurewebsites.net/api/gair'))) ''
-Check 'H8 gair 는 모델을 고정하지 않는다(--model 미지정)' (($src -match 'NoFixedModel') -and ($src -match 'ANTHROPIC_CUSTOM_HEADERS')) ''
-Check 'H9 AK 파생에 정본 경로 get-ak.sh 를 쓴다' ($src -match ([regex]::Escape("get-ak.sh"))) ''
+# [giip #6268] gair 단독 경로 — 모델은 라우터가 정한다(--model 을 붙이지 않는다) · 인증은 SK + CSN 만.
+Check 'H8 gair 는 모델을 고정하지 않는다(--model 미지정)' (([regex]::Matches($src, '& claude -p[^\r\n]*--model')).Count -eq 0) ''
+Check 'H9 AK 파생을 쓰지 않는다(현행 계약: SK + CSN)' (($src -notmatch ([regex]::Escape('get-ak.sh'))) -and ($src -match 'ANTHROPIC_AUTH_TOKEN')) ''
 Check 'H10 [0]/[E] 조회에 gh pr list --json number,mergeable,statusCheckRollup 를 쓴다' ($src -match ([regex]::Escape('number,mergeable,statusCheckRollup'))) ''
 Check 'H11 [F] 조회에 git stash list 를 쓴다' ($src -match ([regex]::Escape('git -C $repo stash list'))) ''
 Check 'H12 [H] 조회에 list-issues.js --hours-back 2 를 쓴다' ($src -match ([regex]::Escape('--hours-back 2'))) ''

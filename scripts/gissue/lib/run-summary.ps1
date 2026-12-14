@@ -5,8 +5,7 @@
 # ("DONE" / "TIMEOUT (105분) — 중단"). 그래서 사후에 물어볼 수 없는 것이 두 가지다.
 #   1) "이 실행이 어느 코드로 돌았는가" — 실행 체크아웃의 git HEAD 를 알 수 없다.
 #      (머지된 코드가 호스트에 반영됐는지 여부도 §17-3 의 agentCommit 대조가 전부다.)
-#   2) "이 실행이 어떤 엔진 경로로 돌았는가" — gair 경유였는지, 프로브 실패로 종전 경로로
-#      폴백했는지, 어떤 이슈가 강제 claude 였는지 알 수 없다.
+#   2) "이 실행이 어떤 엔진 경로로 돌았는가" — gair 경유였는지, gair 가 계획 없이 막혔는지 알 수 없다.
 # 그리고 **기록 호출 자체가 실패한 경우**가 세션 로그의 WARN 한 줄로만 남아, 실행 이력에서는
 # "기록이 없음"과 "기록 실패"가 구분되지 않는다(조용한 실패 — 사양서 §"근본 원인"이 바로 이 실패다).
 #
@@ -22,10 +21,11 @@
 # 마커 종류(라벨):
 #   maint-probe-disabled / maint-probe-ok / maint-probe-fail   — 저장소 정비 세션의 gair 프로브
 #   issue-probe-disabled / issue-probe-ok / issue-probe-fail   — 일반 이슈 세션의 gair 프로브
-#   path-gair         — gair 경로로 엔진을 시도했다
-#   path-gair-failed  — gair 시도가 실패해 종전 경로로 폴백했다
-#   path-legacy       — 종전 경로(MiniMax→Claude)를 선택했다
-#   path-claude-forced— 강제 claude(REVIEW/TESTED 재검증) 경로를 선택했다
+#   path-gair         — gair 경로로 엔진을 실행했다
+#   path-gair-failed  — gair 시도가 실패했다(직접 폴백 없음 — 실패로 종료)
+#
+# [giip #6268] 엔진은 gair 단독 경로다 — 종전 경로(MiniMax→Claude)와 강제 claude 경로가
+#   없어졌다. 그래서 'path-legacy' / 'path-claude-forced' 마커와 그 카운터는 사라졌다.
 #
 # 소비처: run-gissue-claude.ps1(Complete-Run) + tests/test-run-summary.ps1(네트워크 없음).
 # PowerShell 5.1 호환.
@@ -33,13 +33,11 @@
 # ── 집계기 초기값 ─────────────────────────────────────────────────────────────────
 function New-GissueEnginePathMarker {
     return [pscustomobject]@{
-        Gair            = 0   # gair 경로 시도 횟수
-        GairFailed      = 0   # 그중 실패(폴백) 횟수
-        Legacy          = 0   # 종전 경로(MiniMax→Claude) 선택 횟수
-        ClaudeForced    = 0   # 강제 claude 선택 횟수
+        Gair            = 0   # gair 경로 실행 횟수
+        GairFailed      = 0   # 그중 실패 횟수(폴백 없음 — 실패로 종료)
         MaintProbe      = ''  # 정비 세션 프로브 결과(ok/fail/disabled)
         IssueProbe      = ''  # 일반 이슈 세션 프로브 결과(ok/fail/disabled)
-        FallbackReasons = @{} # 폴백 사유 → 횟수
+        FallbackReasons = @{} # 실패 사유 → 횟수
     }
 }
 
@@ -52,21 +50,19 @@ function Get-GissueEngineLineKind {
     $l = "$Line"
     if ($l -match '\[REPO-MAINT\]\[GAIR\]') {
         if ($l -match 'GISSUE_REPO_MAINT_GAIR=0') { return 'maint-probe-disabled' }
-        if ($l -match 'AK 파생 성공') { return 'maint-probe-ok' }
-        if ($l -match 'AK 파생 실패') { return 'maint-probe-fail' }
+        if ($l -match 'SK 확보') { return 'maint-probe-ok' }
+        if ($l -match 'SK 없음') { return 'maint-probe-fail' }
         return $null
     }
     if ($l -match '\[GAIR\]') {
         if ($l -match 'GISSUE_GAIR=0') { return 'issue-probe-disabled' }
-        if ($l -match 'AK 파생 성공') { return 'issue-probe-ok' }
-        if ($l -match 'AK 파생 실패') { return 'issue-probe-fail' }
+        if ($l -match 'SK 확보') { return 'issue-probe-ok' }
+        if ($l -match 'SK 없음') { return 'issue-probe-fail' }
         return $null
     }
     if ($l -match '\[ENGINE\]') {
-        if ($l -match 'gair 시도 실패') { return 'path-gair-failed' }
-        if ($l -match 'gair 우선 시도') { return 'path-gair' }
-        if ($l -match 'MiniMax 우선 시도') { return 'path-legacy' }
-        if ($l -match '강제 기동') { return 'path-claude-forced' }
+        if ($l -match 'gair 시도 실패|gair 계획 없음') { return 'path-gair-failed' }
+        if ($l -match 'gair 경유 실행') { return 'path-gair' }
         return $null
     }
     return $null
@@ -97,8 +93,6 @@ function Add-GissueEnginePathMarker {
                 if ($Marker.FallbackReasons.ContainsKey($key)) { $Marker.FallbackReasons[$key] = $Marker.FallbackReasons[$key] + 1 }
                 else { $Marker.FallbackReasons[$key] = 1 }
             }
-            'path-legacy'          { $Marker.Legacy = $Marker.Legacy + 1 }
-            'path-claude-forced'   { $Marker.ClaudeForced = $Marker.ClaudeForced + 1 }
         }
     }
     return $Marker
@@ -121,11 +115,11 @@ function Format-GissueEnginePathSummary {
     if ($Marker.FallbackReasons -and $Marker.FallbackReasons.Count -gt 0) {
         foreach ($k in @($Marker.FallbackReasons.Keys | Sort-Object)) { $reasons += "$k=$($Marker.FallbackReasons[$k])" }
     }
-    $total = $Marker.Gair + $Marker.Legacy + $Marker.ClaudeForced
+    $total = $Marker.Gair + $Marker.GairFailed
     if ($total -eq 0 -and $probe.Count -eq 0 -and $reasons.Count -eq 0) { return '엔진경로 기록없음' }
-    $text = "엔진경로 gair=$($Marker.Gair)(실패=$($Marker.GairFailed)) 종전=$($Marker.Legacy) claude강제=$($Marker.ClaudeForced)"
+    $text = "엔진경로 gair=$($Marker.Gair)(실패=$($Marker.GairFailed))"
     if ($probe.Count -gt 0) { $text += " | 프로브 $($probe -join ',')" }
-    if ($reasons.Count -gt 0) { $text += " | 폴백사유 $($reasons -join ',')" }
+    if ($reasons.Count -gt 0) { $text += " | 실패사유 $($reasons -join ',')" }
     return $text
 }
 

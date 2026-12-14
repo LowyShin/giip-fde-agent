@@ -4,12 +4,18 @@
 > 헬퍼 `scripts/gair/gair-bootstrap.sh` 는 이 문서의 절차를 실행 가능한 형태로 옮긴 것이며,
 > 절차의 "왜/전제/트러블슈팅"은 여기를 참조한다.
 >
+<<<<<<< HEAD
 > 근거: CSN 47 <https://giip.littleworld.net/ko/admin/giip-issues/5671> 의 lowy-dp01
 > gair 시험 결과(코멘트, 2026-11-19)와, 라이브 slack-bot `slack-bot/gair-accounts.js`
 > (머지됨, CSN 70424 #5858). 이 문서의 env/헤더 컨벤션은 그 라이브 코드와 일치시킨다.
 >
 > **정정(giip 6268 · giip 7269, 2026-12-05)** — gair 인증은 **작업 CSN 의 SK 단독**이다.
 > 호스트 함수 키를 주입하지 않고, SK 파생 AK 도 쓰지 않는다. 아래 §2 가 정본이다.
+=======
+> 근거: gair 라우트 시험 결과(giip #5671) + **현행 인증 계약(giip #6268, 2026-11-23/24)** —
+> 인증은 **프로젝트 SK + CSN 만**이다. 라우터 `authLevel` 은 anonymous 로 전환됐고,
+> 함��� 키 헤더(`x-functions-key`)와 AK 파생(AdminGetAK)은 더 이상 쓰지 않는다.
+>>>>>>> d2011df (wip(gissue): preserve uncommitted gair-only engine work (giip 6328))
 
 ## 1. gair란 / 목적
 
@@ -24,6 +30,7 @@
 
 ## 2. 인증 모델 (반드시 이해할 것)
 
+<<<<<<< HEAD
 gair 라우트에 요청이 "닿아서 처리되려면" **작업 CSN 의 SK 하나**면 충분하다. 다른 자격증명은
 필요하지도 않고, 주어도 인증에 쓰이지 않는다.
 
@@ -46,6 +53,31 @@ gair 라우트에 요청이 "닿아서 처리되려면" **작업 CSN 의 SK 하�
 > 수용). Claude Code 에서 Bearer 를 명시적으로 쓰려면 `ANTHROPIC_AUTH_TOKEN=<SK>` 가
 > `Authorization: Bearer` 를 보낸다(`ANTHROPIC_API_KEY` 는 `x-api-key`). 둘 다 gair 가 받으므로
 > 어느 쪽이든 되지만, **하나만 설정한다**.
+=======
+> **현행 계약(giip #6268, 2026-11-23/24 Lowy님 지시)** — gair 인증은 **프로젝트 SK + CSN 만**이다.
+> ① 함수 키(`x-functions-key`) 헤더를 싣지 않는다 — 라우터 `authLevel` 이 anonymous 로 전환됐다.
+> ② AK 파생(AdminGetAK) 도 쓰지 않는다 — SK 가 그 자체로 인증 토큰이다.
+> ③ 토큰은 `ANTHROPIC_AUTH_TOKEN` 에 담아 `Authorization: Bearer <SK>` 로 보낸다.
+
+gair 라우트에 요청이 "닿아서 처리되려면" **CSN 의 SK** 가 있어야 한다. 없으면 401 이다.
+
+1. **프로젝트 SK** (`Authorization: Bearer <SK>`)
+   - SK(`tCorpUser.uSecretKey`)가 인스턴스에 보관하는 정본 자격증명이다. 라우터는 이 토큰으로
+     호출자 CSN을 확정하고, 그 CSN 의 gair 설정(category='gair')으로 업스트림을 정한다.
+   - SK 는 **어떤 출력·로그·문서·이슈에도 적지 않는다.** 호스트 env 의 `ANTHROPIC_AUTH_TOKEN`
+     으로만 주입한다(값은 파일·커맨드라인에 남기지 않는다).
+   - Claude Code 에서 `ANTHROPIC_AUTH_TOKEN` 은 `Authorization: Bearer` 를 보낸다.
+     `ANTHROPIC_API_KEY` 는 `x-api-key` 를 보내므로 **비운다**(둘 다 있으면 auth 소스가 충돌한다).
+
+2. **함수 키 · AK 파생은 하지 않는다**
+   - `x-functions-key` 헤더를 넣지 않는다. 라우터가 anonymous 이므로 필요 없다(필수로 넣어도 무해하지만
+     계약에 없다).
+   - `scripts/gissue/get-ak.sh`(AdminGetAK)로 AK 를 만들지 않는다. SK 로 충분하다.
+
+> **참고 — 라이브 `slack-bot/gair-accounts.js` 는 아직 구(舊) 컨벤션(AK 파생 + 함수 키 헤더)을 쓴다.**
+> 그건 **슬랙 봇 채팅 경로**의 현행 구현이며, 이 문서·헬퍼·스케줄러 러너의 계약과 다르다.
+> 슬랙 봇 쪽을 SK 단독으로 옮길지는 별도 과제로 남아 있다(2026-11-25 기준).
+>>>>>>> d2011df (wip(gissue): preserve uncommitted gair-only engine work (giip 6328))
 
 ## 3. 전제 (bootstrap 착수 전 확인, 못 갖추면 중단·보고)
 
