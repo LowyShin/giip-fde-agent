@@ -35,6 +35,7 @@
 5. 의뢰 결과물은 **문서면 `docs/` 하위, 소스면 GitHub Actions 로 배포되는 위치**에 둡니다(작성 전 `.github/workflows/` 확인, 보고에 경로·워크플로명 기재)([`56_deliverable_placement_docs_vs_deployable_source.md`](.agent/rules/56_deliverable_placement_docs_vs_deployable_source.md)).
 6. 엔진 호출은 스크립트 우선·델타 패키지·effort medium 고정·usage 기록을 지킨다([`.agent/rules/58_engine_call_minimization.md`](.agent/rules/58_engine_call_minimization.md) 참고).
 7. 나머지 규칙은 [`GEMINI.md`](GEMINI.md) 의 규칙 목록과 `.agent/rules/` 를 따릅니다.
+8. **개발·기능 구현·기능 수정 작업은 코드를 고치기 전에 SDD 체크리스트를 만들어 제시하고, 같은 체크리스트를 갱신하면서 진행하며, 완수 조건 전 항목이 체크될 때만 완료로 합니다**([`.agent/rules/68_sdd_checklist_for_development.md`](.agent/rules/68_sdd_checklist_for_development.md), 템플릿 [`.agent/templates/sdd-checklist.template.md`](.agent/templates/sdd-checklist.template.md)).
 
 ## 4. 스케줄러·자동 실행의 시작 절차
 
