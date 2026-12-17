@@ -3003,6 +3003,11 @@ foreach ($csn in $map.PSObject.Properties.Name) {
         #   않으므로, 여기서 경로만 넘겨 닷소싱해야 한다(본문 인라인 금지 — 같은 판정을 회귀 테스트가 못 쓴다).
         . (Join-Path $root 'lib/timebox-status-guard.ps1')
 
+        # [giip 8428] READY 복귀 사유 코드·시도 횟수·죽은 선점 회수 판정의 순수 함수.
+        #   회수 판정이 종결 상태 보존 판정(Test-GissueTimeboxPreserveStatus)을 재사용하므로
+        #   반드시 timebox-status-guard.ps1 뒤에 닷소싱한다.
+        . (Join-Path $root 'lib/ready-return-lib.ps1')
+
         # [giip 6268] gair 호출 토큰(= CSN 의 SK) 해석 정본(lib/gair-sk.ps1). 잡은 별도 프로세스라
         #   여기서 닷소싱한다 — 엔진(Get-GissueGairApiKey)과 판정(gissue-audit-lib.ps1
         #   Resolve-GissueJudgeGairAk)이 같은 함수를 써야 계정 파일 해석이 갈라지지 않는다.
@@ -4511,12 +4516,36 @@ ${function:Invoke-GissueEngine}
                             Remove-Item -LiteralPath $timeboxTitleTmp -Force -ErrorAction SilentlyContinue
                         }
                         $timeboxNewIsnText = if ($timeboxExisting) { "#$timeboxNewIsn (기존 미해결 후속 재사용 — 신규 등록 안 함)" } elseif ($timeboxNewIsn) { "#$timeboxNewIsn" } else { "(등록 실패 또는 응답 파싱 실패 — 로그: $timeboxRegOut)" }
+                        # [giip 8428] 복귀 시도 횟수 집계 — 기존 코멘트의 복귀 표식([READY-RETURN]/[TIMEBOX]/
+                        #   [OVERTIME-NOSPLIT])을 세어 이번 복귀가 몇 번째인지 구조화 기록에 남긴다.
+                        #   조회·파싱 실패 시에는 횟수를 지어내지 않고 구조화 기록 자체를 건너뛴다(fail-open —
+                        #   기존 [TIMEBOX] note 와 READY 복귀는 그대로 진행한다).
+                        $timeboxAttempt = $null
+                        try {
+                            $timeboxDetailOut = (& $bashExe (Join-Path $root 'get-issue.sh') "$($issue.Isn)" "$csn" 2>&1 | Out-String)
+                            $timeboxDetailMatch = [regex]::Match($timeboxDetailOut, '(?s)=== Comments ===\s*(.*)$')
+                            if ($timeboxDetailMatch.Success) {
+                                $timeboxComments = @(($timeboxDetailMatch.Groups[1].Value | ConvertFrom-Json).comments)
+                                $timeboxReturnCount = Get-GissueReadyReturnCount -CommentTexts @($timeboxComments | ForEach-Object { "$($_.content)" })
+                                $timeboxAttempt = [int]$timeboxReturnCount.Total + 1
+                            } else {
+                                Write-Output "[WARN][READY-RETURN] isn=$($issue.Isn) 코멘트 조회 출력 파싱 실패 — 구조화 기록 생략"
+                            }
+                        } catch {
+                            Write-Output "[WARN][READY-RETURN] isn=$($issue.Isn) 복귀 횟수 집계 실패($($_.Exception.Message)) — 구조화 기록 생략"
+                        }
                         $timeboxNote = if ($timeboxExisting) {
                             "[TIMEBOX] 이슈 1건 처리 시간이 ${effectiveDeadlineMin}분을 초과해 강제 정리했습니다. 같은 원본의 미해결 후속 $timeboxNewIsnText 에 잔여 작업 이력만 남겼습니다(신규 후속 미등록 — rule 69-4 / giip #2667). (giip #1565)"
                         } else {
                             "[TIMEBOX] 이슈 1건 처리 시간이 ${effectiveDeadlineMin}분을 초과해 강제 정리했습니다. 후속 이슈 $timeboxNewIsnText 로 잔여 작업을 분리했습니다. (giip #1565)"
                         }
                         Add-GissueWatchdogComment $root $accountsFile $apiBase $issue.Isn $timeboxNote $csn
+                        # [giip 8428] 구조화 복귀 기록 — 사유 코드와 시도 횟수를 고정 형식으로 남겨
+                        #   원인별 집계와 재개 지점 파악이 이슈만 보고 가능하게 한다.
+                        if ($null -ne $timeboxAttempt) {
+                            $timeboxReturnRecord = Format-GissueReadyReturnComment -Isn $issue.Isn -Code 'TIMEBOX_CAP' -Attempt $timeboxAttempt -Reason "이슈 처리 시간 캡 ${effectiveDeadlineMin}분 초과로 강제 정리" -ProgressSummary "잔여 작업은 후속 이슈로 분리했고, 강제 정리 시점의 git 상태 스냅샷은 후속 이슈 본문에 있다" -FollowupIsn $(if ($timeboxNewIsn) { $timeboxNewIsn } else { $null })
+                            Add-GissueWatchdogComment $root $accountsFile $apiBase $issue.Isn $timeboxReturnRecord $csn
+                        }
                         # 실패하면 이 이슈가 IN_PROGRESS 에 박힌다 — 반드시 로그에 남긴다(giip #2645).
                         Set-GissueIssueStatusReady $bashExe $root $issue.Isn $csn 'TIMEBOX' | Out-Null
                     }

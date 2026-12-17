@@ -6,7 +6,15 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-15**
+**기준일 (as of): 2026-12-17**
+
+---
+
+## 2026-12-17 — READY 복귀 구조화 기록: 사유 코드·시도 횟수·죽은 선점 회수 판정 (giip 8428)
+- 전이 기록 실측(giip 8429: 2026-12-10 내지 12-16 CSN 47 착수 232건, READY 복귀 197건, DONE 47건)에서 복귀의 본체가 같은 이슈의 반복 왕복이 아니라 죽은 선점의 대량 복귀임을 확인하고, 복귀 기록 형식이 경로마다 달라 집계가 안 되던 구조를 공통 lib 로 정리했다.
+- 신규 `scripts/gissue/lib/ready-return-lib.ps1`: 복귀 사유 코드 집합(TIMEBOX_CAP·OVERTIME_NOSPLIT·DEAD_PREEMPT 등 9종), 코멘트 표식 기반 시도 횟수 집계(신규 [READY-RETURN] + 기존 [TIMEBOX]/[OVERTIME-NOSPLIT]), 고정 형식 복귀 기록 포매터, 죽은 선점 회수 판정(무활동 90분·종결 상태 제외)을 순수 함수로 제공한다.
+- 러너 40분 캡(TIMEBOX) 분기가 복귀 시 `[READY-RETURN] code=… attempt=…` 구조화 기록을 함께 남기도록 배선했다. 조회 실패 시 횟수를 지어내지 않고 기록만 건너뛴다.
+- 회귀 테스트 `scripts/gissue/tests/test-ready-return-lib.ps1` 27건 신설, 사양은 스케줄러 운용 문서 §13-5-5에 기록했다.
 
 ---
 
