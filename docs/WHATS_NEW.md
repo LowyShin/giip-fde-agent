@@ -10,6 +10,13 @@
 
 ---
 
+## 2026-12-17 — 죽은 선점 기계 회수 배선: 큐 순회 전 READY 회수 + 구조화 기록 (giip 8428 단위 2)
+- STALE_IN_PROGRESS 는 큐 우선순위가 READY 전건 뒤라, READY 가 쌓이면 회차 예산 안에 [D] 세션 회수 구간까지 닿지 못하고 죽은 선점이 잔량으로 쌓였다. 러너 큐 조회 직후·이슈 순회 전에 기계 회수 단계를 추가했다.
+- 무활동 90분 이상(giip 8209 규격) IN_PROGRESS 를 이슈 상세 재조회로 다시 판정해(종결 상태 제외) READY 로 전이하고 `[READY-RETURN] code=DEAD_PREEMPT attempt=…` 구조화 기록을 남긴다. 전이·조회 실패는 fail-open으로 큐 행을 유지해 [D] 세션 회수가 이어받는다. 회수 성공 행은 이번 회차 큐에서 빼고 다음 회차 READY 최우선으로 재진입한다. 회차 상한 50건, 번호 지정 실행에서는 건너뛴다.
+- lib에 후보 선정(Select-GissueDeadPreemptReclaimCandidates)과 최신 활동 시각 정규화(Get-GissueLatestActivityUtc)를 순수 함수로 추가하고, 회귀 테스트를 40건으로 늘렸다. 사양은 스케줄러 운용 문서 §13-5-5에 기록했다.
+
+---
+
 ## 2026-12-17 — READY 복귀 구조화 기록: 사유 코드·시도 횟수·죽은 선점 회수 판정 (giip 8428)
 - 전이 기록 실측(giip 8429: 2026-12-10 내지 12-16 CSN 47 착수 232건, READY 복귀 197건, DONE 47건)에서 복귀의 본체가 같은 이슈의 반복 왕복이 아니라 죽은 선점의 대량 복귀임을 확인하고, 복귀 기록 형식이 경로마다 달라 집계가 안 되던 구조를 공통 lib 로 정리했다.
 - 신규 `scripts/gissue/lib/ready-return-lib.ps1`: 복귀 사유 코드 집합(TIMEBOX_CAP·OVERTIME_NOSPLIT·DEAD_PREEMPT 등 9종), 코멘트 표식 기반 시도 횟수 집계(신규 [READY-RETURN] + 기존 [TIMEBOX]/[OVERTIME-NOSPLIT]), 고정 형식 복귀 기록 포매터, 죽은 선점 회수 판정(무활동 90분·종결 상태 제외)을 순수 함수로 제공한다.

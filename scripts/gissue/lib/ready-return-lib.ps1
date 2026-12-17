@@ -1,4 +1,4 @@
-# ready-return-lib.ps1 — READY 복귀의 사유 코드·시도 횟수·죽은 선점 회수 판정 순수 함수 (giip 8428)
+﻿# ready-return-lib.ps1 — READY 복귀의 사유 코드·시도 횟수·죽은 선점 회수 판정 순수 함수 (giip 8428)
 #
 # 왜 필요한가 (실측, giip 8429 · 2026-12-10 내지 12-16 CSN 47 전이 기록 직접 집계):
 #   7일간 착수(READY→IN_PROGRESS) 232건, READY 복귀(IN_PROGRESS→READY) 197건, DONE 전이 47건.
@@ -18,9 +18,10 @@
 #   · 파일·DB·네트워크에 닿지 않는다(닷소싱만으로 쓸 수 있는 순수 라이브러리).
 #
 # 사용처:
-#   · scripts/gissue/run-gissue-claude.ps1 — 40분 캡(TIMEBOX) 분기의 복귀 기록 코멘트
+#   · scripts/gissue/run-gissue-claude.ps1 — 40분 캡(TIMEBOX) 분기의 복귀 기록 코멘트,
+#     큐 순회 전 죽은 선점 기계 회수 단계(후보 선정·판정·기록)
 #   · 회귀 테스트 scripts/gissue/tests/test-ready-return-lib.ps1
-#   · 후속 단위: 오버타임 NOSPLIT 분기·죽은 선점 회수 배선 (giip 8428 체크리스트 단위 2·3)
+#   · 후속 단위: 오버타임 NOSPLIT 분기 (giip 8428 체크리스트 단위 3)
 
 # 복귀 사유 코드 집합. 새 코드를 추가할 때는 이 표와 테스트를 함께 고친다.
 $GissueReadyReturnCodes = [ordered]@{
@@ -146,4 +147,74 @@ function Format-GissueReadyReturnComment {
     if ($null -ne $FollowupIsn) { [void]$sb.AppendLine("후속 이슈: #$FollowupIsn (잔여 작업은 후속 이슈가 이어받습니다)") }
     [void]$sb.AppendLine('재개 안내: 이어서 처리할 세션은 위 진행 지점과 이슈 코멘트의 직전 기록부터 재개합니다.')
     $sb.ToString().TrimEnd()
+}
+
+# 순수: 시각 문자열/값을 UTC [datetime] 으로 정규화한다. 해석 실패 시 $null.
+#   API regdate 는 UTC 기준 문자열이다(오프셋 표기가 없을 수 있다). 오프셋이 없으면 UTC 로
+#   간주하고(AssumeUniversal), 오프셋/Z 가 있으면 그 기준으로 UTC 로 환산한다 — 실행 호스트의
+#   로컬 시간대에 따라 무활동 판정이 흔들리지 않게 하기 위해서다.
+function ConvertTo-GissueUtcDateTime {
+    param([AllowNull()][object]$Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [datetime]) {
+        if ($Value.Kind -eq [System.DateTimeKind]::Local) { return $Value.ToUniversalTime() }
+        return [datetime]::SpecifyKind($Value, [System.DateTimeKind]::Utc)
+    }
+    $s = "$Value".Trim()
+    if (-not $s) { return $null }
+    $dto = [datetimeoffset]::MinValue
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    if ([datetimeoffset]::TryParse($s, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$dto)) {
+        return $dto.UtcDateTime
+    }
+    return $null
+}
+
+# 순수: 코멘트 등록 시각들과 이슈 등록 시각 중 가장 최근 활동을 UTC 로 돌려준다.
+#   코멘트가 하나도 없으면 이슈 등록 시각이 최신 활동이다. 전부 해석 실패면 $null
+#   (호출부의 회수 판정이 fail-open 으로 회수하지 않는다).
+function Get-GissueLatestActivityUtc {
+    param(
+        [AllowNull()][object[]]$CommentRegdates,
+        [AllowNull()][object]$IssueRegdate
+    )
+    $latest = ConvertTo-GissueUtcDateTime $IssueRegdate
+    foreach ($v in @($CommentRegdates)) {
+        $d = ConvertTo-GissueUtcDateTime $v
+        if ($d -and (-not $latest -or $d -gt $latest)) { $latest = $d }
+    }
+    return $latest
+}
+
+# 순수: 큐 행들에서 죽은 선점 기계 회수 후보를 고른다 (giip 8428 단위 2).
+#   후보 조건: Status 가 STALE_IN_PROGRESS(무활동 60분 이상 라벨)이고 ElapsedMin 이 임계
+#   (기본 90분) 이상. 단 ElapsedMin 은 [USER-REQUEST] 이슈에서 등록 시각 기준이라 무활동을
+#   과대평가할 수 있으므로 이 함수는 후보 필터일 뿐이고, 실제 회수 여부는 호출부가 이슈 상세를
+#   재조회해 Get-GissueStaleReclaimDecision 으로 다시 판정한다. 반대로 무활동 90분 이상인
+#   이슈는 ElapsedMin 도 90 이상이라 후보에서 빠지지 않는다(기준이 등록 시각이면 더 크다).
+#   정렬: ElapsedMin 내림차순(가장 오래 방치된 것부터). 회차 상한을 넘으면 OverflowCount 로
+#   돌려주고 호출부가 다음 회차로 이월한다.
+#   반환: @{ Candidates = <행 배열>; OverflowCount = <int> }
+function Select-GissueDeadPreemptReclaimCandidates {
+    param(
+        [AllowNull()][object[]]$QueueRows,
+        [int]$ThresholdMin = 90,
+        [int]$MaxPerRun = 50
+    )
+    $picked = @()
+    foreach ($row in @($QueueRows)) {
+        if ($null -eq $row) { continue }
+        if ("$($row.Status)".Trim().ToUpperInvariant() -ne 'STALE_IN_PROGRESS') { continue }
+        $elapsed = 0.0
+        if (-not [double]::TryParse("$($row.ElapsedMin)", [ref]$elapsed)) { continue }
+        if ($elapsed -lt $ThresholdMin) { continue }
+        $picked += $row
+    }
+    $picked = @($picked | Sort-Object { [double]$_.ElapsedMin } -Descending)
+    $overflow = 0
+    if ($MaxPerRun -gt 0 -and $picked.Count -gt $MaxPerRun) {
+        $overflow = $picked.Count - $MaxPerRun
+        $picked = @($picked[0..($MaxPerRun - 1)])
+    }
+    return @{ Candidates = $picked; OverflowCount = $overflow }
 }
