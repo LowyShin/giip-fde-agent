@@ -4180,6 +4180,86 @@ ${function:Invoke-GissueEngine}
             Write-Output "[QUEUE-EXCLUDE] 자동 감지(무소식) 이슈 $(@($script:GissueQueueExcludedAutoOps).Count)건을 작업 큐에서 제외 — isn $(@($script:GissueQueueExcludedAutoOps | ForEach-Object { $_.Isn }) -join ',')"
         }
         Write-Output "[QUEUE] CSN $csn 처리 대상 $($issueQueue.Count)건"
+
+        # ── [giip 8428] 죽은 선점 기계 회수 — 큐 순회 전 단계 ──────────────────────────────
+        # 왜 필요한가 (실측 giip 8429): STALE_IN_PROGRESS 는 큐 우선순위 qprio 1 로 READY 전건
+        # 뒤에 있어, READY 가 수백 건 쌓이면 회차 예산 안에 [D] 세션 회수 구간까지 닿지 못한다.
+        # 선점한 세션이 죽은 IN_PROGRESS 가 그대로 남아 잔량이 쌓이는 것이 READY 복귀 총량의
+        # 본체였다(측정 시점 IN_PROGRESS 52건 중 34건이 무활동 90분 이상 죽은 선점).
+        # 이 단계는 무활동 90분 이상(giip 8209 규격) 죽은 선점을 엔진 세션 없이 기계적으로
+        # READY 로 회수하고 [READY-RETURN] code=DEAD_PREEMPT 구조화 기록을 남긴다.
+        # [D] 경로와의 관계: 무활동 60분 이상 90분 미만 구간은 종전대로 [D] 세션이 회수한다.
+        # 90분 이상은 여기서 먼저 전이하고 회수 성공 행을 이번 회차 큐에서 빼므로, 같은 이슈를
+        # 두 경로가 겹쳐 되돌리지 않는다. 회수된 이슈는 다음 회차에 READY 최우선으로 재진입한다.
+        # 판정: 큐 행 ElapsedMin 은 [USER-REQUEST] 이슈에서 등록 시각 기준이라 무활동을 과대평가할
+        # 수 있어 후보 필터로만 쓰고, 실제 판정은 이슈 상세를 재조회해 현재 상태 IN_PROGRESS 와
+        # 최신 활동(최신 코멘트 시각, 없으면 등록 시각) 기준 무활동으로 다시 한다. 종결 상태는
+        # 회수하지 않는다(lib 판정이 보존 집합을 재사용). 전이 실패·조회 실패는 fail-open —
+        # 큐 행을 그대로 둬서 [D] 세션 회수가 이어받는다.
+        # 번호 지정 실행(-OnlyIsn)에서는 건너뛴다 — 운영자 지정 실행이 다른 이슈 상태를 바꾸지 않는다.
+        if ($onlyIsn -le 0) {
+            try {
+                $reclaimSelect = Select-GissueDeadPreemptReclaimCandidates -QueueRows $issueQueue -ThresholdMin 90 -MaxPerRun 50
+                if ($reclaimSelect.OverflowCount -gt 0) {
+                    Write-Output "[DEAD-PREEMPT] 회수 후보가 회차 상한(50건)을 넘어 $($reclaimSelect.OverflowCount)건을 다음 회차로 이월한다"
+                }
+                $reclaimedIsns = @{}
+                foreach ($cand in @($reclaimSelect.Candidates)) {
+                    try {
+                        $detailOut = (& $bashExe (Join-Path $root 'get-issue.sh') "$($cand.Isn)" "$csn" 2>&1 | Out-String)
+                        $detailMatch = [regex]::Match($detailOut, '(?s)=== Issue(?: #\d+)? ===\s*(.*?)\s*=== Comments ===\s*(.*)$')
+                        if (-not $detailMatch.Success) {
+                            Write-Output "[WARN][DEAD-PREEMPT] isn=$($cand.Isn) 이슈 상세 조회 출력 파싱 실패 — 회수하지 않고 큐 행 유지"
+                            continue
+                        }
+                        $detailIssue = ($detailMatch.Groups[1].Value | ConvertFrom-Json).issue
+                        $detailComments = @(($detailMatch.Groups[2].Value | ConvertFrom-Json).comments)
+                        $lastActivityUtc = Get-GissueLatestActivityUtc -CommentRegdates @($detailComments | ForEach-Object { $_.regdate }) -IssueRegdate $detailIssue.regdate
+                        $reclaimDecision = Get-GissueStaleReclaimDecision -CurrentStatus "$($detailIssue.status)" -LastActivityUtc $lastActivityUtc -NowUtc ((Get-Date).ToUniversalTime()) -ThresholdMin 90
+                        if (-not $reclaimDecision.Reclaim) {
+                            Write-Output "[DEAD-PREEMPT] isn=$($cand.Isn) 회수 안 함 — $($reclaimDecision.Reason)"
+                            continue
+                        }
+                        $reclaimAttempt = [int](Get-GissueReadyReturnCount -CommentTexts @($detailComments | ForEach-Object { "$($_.content)" })).Total + 1
+                        # 진행 지점: 직전 활동(최신 코멘트)의 시각과 첫 줄 요약. 코멘트가 없으면 등록 이후 무활동이다.
+                        $latestComment = $null
+                        foreach ($dc in $detailComments) {
+                            $dcWhen = ConvertTo-GissueUtcDateTime $dc.regdate
+                            if ($dcWhen -and (-not $latestComment -or $dcWhen -gt $latestComment.When)) {
+                                $latestComment = @{ When = $dcWhen; Content = "$($dc.content)" }
+                            }
+                        }
+                        $progressSummary = if ($latestComment) {
+                            $firstLine = (($latestComment.Content -split "`n")[0]).Trim()
+                            if ($firstLine.Length -gt 120) { $firstLine = $firstLine.Substring(0, 120) + '…' }
+                            "직전 활동 $($latestComment.When.ToString('yyyy-MM-dd HH:mm')) UTC 코멘트: $firstLine"
+                        } else {
+                            '등록 이후 코멘트 없음 — 착수 기록 없이 선점만 남은 상태'
+                        }
+                        # 전이를 먼저 한다. 전이가 실패했는데 복귀 기록만 남으면 시도 횟수가 부풀고
+                        # 기록이 거짓이 된다. 전이 성공 후 기록 게시가 실패하면 상태는 맞고 기록만
+                        # 빠진다(fail-open, 로그로 남긴다).
+                        if (Set-GissueIssueStatusReady $bashExe $root $cand.Isn $csn 'DEAD-PREEMPT') {
+                            $reclaimRecord = Format-GissueReadyReturnComment -Isn ([int]$cand.Isn) -Code 'DEAD_PREEMPT' -Attempt $reclaimAttempt -Reason "IN_PROGRESS 무활동 $([math]::Round($reclaimDecision.IdleMin, 1))분 — 임계 90분 이상 죽은 선점 기계 회수" -ProgressSummary $progressSummary
+                            Add-GissueWatchdogComment $root $accountsFile $apiBase $cand.Isn $reclaimRecord $csn
+                            $reclaimedIsns["$($cand.Isn)"] = $true
+                            Write-Output "[DEAD-PREEMPT] isn=$($cand.Isn) READY 회수 완료 (무활동 $([math]::Round($reclaimDecision.IdleMin, 1))분, attempt=$reclaimAttempt)"
+                        } else {
+                            Write-Output "[DEAD-PREEMPT] isn=$($cand.Isn) READY 전이 실패 — 큐에 남겨 [D] 세션 회수가 이어받는다"
+                        }
+                    } catch {
+                        Write-Output "[WARN][DEAD-PREEMPT] isn=$($cand.Isn) 회수 단계 오류($($_.Exception.Message)) — 큐 행 유지"
+                    }
+                }
+                if ($reclaimedIsns.Count -gt 0) {
+                    $issueQueue = @($issueQueue | Where-Object { -not $reclaimedIsns.ContainsKey("$($_.Isn)") })
+                    Write-Output "[DEAD-PREEMPT] 죽은 선점 $($reclaimedIsns.Count)건 회수 — 이번 회차 큐에서 제외, 다음 회차 READY로 재진입 (남은 처리 대상 $($issueQueue.Count)건)"
+                }
+            } catch {
+                Write-Output "[WARN][DEAD-PREEMPT] 회수 단계 전체 오류($($_.Exception.Message)) — 기존 큐 처리로 진행"
+            }
+        }
+
         # [giip 5544] 번호 지정 실행 — 큐를 지정 1건으로 교체한다. 판정은 lib/only-isn.ps1 정본.
         #   RUN 이면 큐 행을 재사용하거나(게이트를 이미 통과한 행) READY 경과 우회 행을 구성한다.
         #   SKIP 이면 로그 + 해당 이슈에 운영 코멘트를 남기고(조용한 종료 금지) 큐를 비운다.

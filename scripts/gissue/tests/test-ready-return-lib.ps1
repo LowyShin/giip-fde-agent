@@ -1,4 +1,4 @@
-# test-ready-return-lib.ps1 — READY 복귀 사유 코드·횟수 집계·죽은 선점 회수 판정 회귀 테스트 (giip 8428)
+﻿# test-ready-return-lib.ps1 — READY 복귀 사유 코드·횟수 집계·죽은 선점 회수 판정 회귀 테스트 (giip 8428)
 #
 # 왜 필요한가 (실측, giip 8429 · 전이 기록 tGiipIssueStatusTransition 직접 집계):
 #   2026-12-10 내지 12-16 CSN 47: 착수 232건, READY 복귀 197건, DONE 전이 47건.
@@ -15,6 +15,8 @@
 #   D. 코멘트 형식 — 첫 줄이 "[READY-RETURN] code=<코드> attempt=<N>" 으로 시작한다
 #   E. 자기 검증 — 잘못된 기대값을 넣으면 FAIL 로 잡히는지 (항상 PASS 하는 검사기 차단)
 #   F. 러너 배선 가드 — 러너가 lib 를 닷소싱하고(종결 보존 가드 뒤), TIMEBOX 분기가 포매터를 쓴다
+#   G. 죽은 선점 회수 후보 선정 — STALE + ElapsedMin 임계 이상만, 오래된 순, 회차 상한 이월 (단위 2)
+#   H. 최신 활동 시각 정규화 — regdate UTC 간주·오프셋 환산·해석 실패 null (단위 2)
 #
 # 실행: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gissue/tests/test-ready-return-lib.ps1
 # 종료코드: 0 = 전건 PASS, 1 = 1건 이상 FAIL
@@ -127,6 +129,45 @@ $idxLib = $runnerSrc.IndexOf('lib/ready-return-lib.ps1')
 Assert-True ($idxLib -ge 0) 'F-1 러너가 ready-return-lib.ps1 을 닷소싱한다'
 Assert-True ($idxGuard -ge 0 -and $idxLib -gt $idxGuard) 'F-2 닷소싱 순서: 종결 보존 가드 뒤에 ready-return lib'
 Assert-True ($runnerSrc -match 'Format-GissueReadyReturnComment') 'F-3 러너가 복귀 기록 포매터를 호출한다'
+Assert-True ($runnerSrc -match 'Select-GissueDeadPreemptReclaimCandidates') 'F-4 러너가 죽은 선점 회수 후보 선정을 호출한다 (단위 2 배선)'
+Assert-True ($runnerSrc -match 'Get-GissueStaleReclaimDecision') 'F-5 러너가 회수 판정 lib 을 호출한다 (단위 2 배선)'
+Assert-True ($runnerSrc -match "code=DEAD_PREEMPT|'DEAD_PREEMPT'") 'F-6 러너 회수 단계가 DEAD_PREEMPT 코드를 쓴다'
+
+# ────────────────────────────────────────────────────────────────────────────
+# G. 죽은 선점 회수 후보 선정 (단위 2)
+# ────────────────────────────────────────────────────────────────────────────
+Write-Output 'G. 죽은 선점 회수 후보 선정'
+$queueRows = @(
+    [pscustomobject]@{ Isn = '1'; Status = 'READY'; ElapsedMin = '5000' },
+    [pscustomobject]@{ Isn = '2'; Status = 'STALE_IN_PROGRESS'; ElapsedMin = '75' },
+    [pscustomobject]@{ Isn = '3'; Status = 'STALE_IN_PROGRESS'; ElapsedMin = '90' },
+    [pscustomobject]@{ Isn = '4'; Status = 'STALE_IN_PROGRESS'; ElapsedMin = '3000' },
+    [pscustomobject]@{ Isn = '5'; Status = 'PENDING'; ElapsedMin = '9999' },
+    [pscustomobject]@{ Isn = '6'; Status = 'STALE_IN_PROGRESS'; ElapsedMin = 'abc' },
+    $null
+)
+$sel = Select-GissueDeadPreemptReclaimCandidates -QueueRows $queueRows
+Assert-Equal 2 @($sel.Candidates).Count 'G-1 후보는 STALE + ElapsedMin 90 이상만 (READY·PENDING·75분·파싱 불가 제외)'
+Assert-Equal '4' "$($sel.Candidates[0].Isn)" 'G-2 가장 오래 방치된 것부터 (ElapsedMin 내림차순)'
+Assert-Equal 0 $sel.OverflowCount 'G-3 상한 이내면 이월 0건'
+$selCap = Select-GissueDeadPreemptReclaimCandidates -QueueRows $queueRows -MaxPerRun 1
+Assert-Equal 1 @($selCap.Candidates).Count 'G-4 회차 상한 1건이면 후보 1건'
+Assert-Equal 1 $selCap.OverflowCount 'G-5 상한 초과분은 이월 건수로 반환'
+$selEmpty = Select-GissueDeadPreemptReclaimCandidates -QueueRows $null
+Assert-Equal 0 @($selEmpty.Candidates).Count 'G-6 null 큐는 후보 0건'
+
+# ────────────────────────────────────────────────────────────────────────────
+# H. 최신 활동 시각 정규화 (단위 2)
+# ────────────────────────────────────────────────────────────────────────────
+Write-Output 'H. 최신 활동 시각 정규화'
+$act1 = Get-GissueLatestActivityUtc -CommentRegdates @('2026-12-17T08:00:00', '2026-12-17T10:30:00.493') -IssueRegdate '2026-12-16T00:00:00'
+Assert-Equal '2026-12-17 10:30' $act1.ToString('yyyy-MM-dd HH:mm') 'H-1 최신 코멘트 시각이 최신 활동 (오프셋 없는 regdate 는 UTC 간주)'
+$act2 = Get-GissueLatestActivityUtc -CommentRegdates @() -IssueRegdate '2026-12-16T09:00:00+09:00'
+Assert-Equal '2026-12-16 00:00' $act2.ToString('yyyy-MM-dd HH:mm') 'H-2 코멘트 없으면 등록 시각, 오프셋은 UTC 로 환산'
+$act3 = Get-GissueLatestActivityUtc -CommentRegdates @('not-a-date', $null) -IssueRegdate ''
+Assert-True ($null -eq $act3) 'H-3 전부 해석 실패면 null (판정 fail-open)'
+$dAct = Get-GissueStaleReclaimDecision -CurrentStatus 'IN_PROGRESS' -LastActivityUtc $act1 -NowUtc ([datetime]'2026-12-17T12:01:00')
+Assert-True ([bool]$dAct.Reclaim) 'H-4 정규화된 최신 활동으로 회수 판정 연결 (무활동 90분)'
 
 Write-Output ''
 Write-Output "결과: PASS $script:Pass / FAIL $script:Fail"
