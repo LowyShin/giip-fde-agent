@@ -37,6 +37,7 @@
 7. 나머지 규칙은 [`GEMINI.md`](GEMINI.md) 의 규칙 목록과 `.agent/rules/` 를 따릅니다.
 8. **개발·기능 구현·기능 수정 작업은 코드를 고치기 전에 SDD 체크리스트를 만들어 제시하고, 같은 체크리스트를 갱신하면서 진행하며, 완수 조건 전 항목이 체크될 때만 완료로 합니다**([`.agent/rules/68_sdd_checklist_for_development.md`](.agent/rules/68_sdd_checklist_for_development.md), 템플릿 [`.agent/templates/sdd-checklist.template.md`](.agent/templates/sdd-checklist.template.md)).
 9. **목록 화면은 서버 페이지 단위로 로딩합니다.** 전체를 받아 클라이언트에서 자르거나 거르는 페이징과, 그 형태로 숨기는 폴백은 전 프로젝트에서 금지입니다([`.agent/rules/69_server_side_pagination_only.md`](.agent/rules/69_server_side_pagination_only.md)).
+10. **숫자는 범위를 고정하고, 사용자가 낸 전제는 그대로 적용해 답합니다.** 개수·수량은 세는 범위(대상 목록)를 숫자와 함께 먼저 고정하고, 범위를 바꾸면 답 전에 변경과 이유를 말하며, 전제에 자기 기준을 끼워 넣지 않습니다([`.agent/rules/70_fixed_scope_and_user_premise.md`](.agent/rules/70_fixed_scope_and_user_premise.md)).
 
 ## 4. 스케줄러·자동 실행의 시작 절차
 
