@@ -6,7 +6,15 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-18**
+**기준일 (as of): 2026-12-22**
+
+---
+
+## 2026-12-22 — Actionflow 테스트 게이트를 기록 전용으로 전환
+
+- Actionflow 검증 기능 자체의 오류가 잦아, 검증 실패가 곧 작업 실패로 이어지는 구조가 정상 작업을 반복해서 READY 로 되돌리는 문제가 확인됐다 (사용자 직접 지시 2026-12-22).
+- `scripts/gissue/run-gissue-claude.ps1` 의 [C]/[D] 내장 판정을 개정했다: Actionflow 테스트는 실행해 `[ACTIONFLOW-TEST]` 기록을 남기되, 결과(SUCCESS 여부)는 완료 판정에 쓰지 않는다. Actionflow 결과를 근거로 한 READY 복귀와 attempt 횟수 기준 REVIEW 에스컬레이션을 폐지했다.
+- 게이트 B(REVIEW→TESTED 승격)는 종전대로 유지한다 — SUCCESS 일 때만 승격하고 실패해도 상태를 악화시키지 않으므로 실패를 만드는 장치가 아니다.
 
 ---
 
