@@ -6,7 +6,15 @@
 >
 > *(EN/JP 독자는 각 항목을 AI 에이전트에 번역 요청하세요. / Ask your AI assistant to translate entries.)*
 
-**기준일 (as of): 2026-12-23**
+**기준일 (as of): 2026-12-29**
+
+---
+
+## 2026-12-29 — YouTube 채널 운영 스킬 11종 추가 (youtube-agent-skill)
+
+- 오픈소스 프로젝트 Jakeschincariol/youtube-agent-skill (MIT)을 사용자 승인으로 가져와 `.agent/skills/`에 `yt-*` 스킬 11종을 추가했다: 스크립트(후크 공식 21개·점수화), 제목·썸네일 패키징, 편집 결정 목록, 시청 유지율 분석, Shorts 추출, 바이럴 아웃라이어 분석, 주간 계획, 댓글 분류, SEO, 챕터, 채널 감사.
+- 무의존 파이썬 도구 6종(후크 점수·제목 검사·무음 구간·챕터 검증·유지율·아웃라이어 순위)이 함께 들어갔고, 가져오는 회차에 샘플 입력으로 전 도구 실행을 확인했다.
+- 자동 게시는 없다. 모든 스킬은 작성까지만 하고 게시 여부 승인 질문으로 끝난다. voice 템플릿은 `.agent/templates/youtube-voice.md`에 뒀다. → [출처·라이선스 고지](../.agent/skills/youtube-agent-skill-NOTICE.md)
 
 ---
 
